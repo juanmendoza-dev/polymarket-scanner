@@ -396,9 +396,31 @@ Handle only what actually happens:
 - Whether `exponent` in `feeSchedule` enters the formula as assumed. Check one market against the Polymarket UI fee display.
 - Whether the async concurrency of 8 is too conservative.
 
-## 18. What comes after the scanner (not in scope here)
+## 18. Roadmap — what comes after the scanner (not in scope here)
 
-1. Pick the top niche from the shortlist (probably weather-daily-temp if the scan backs it up).
-2. Build a recorder for that one niche: Polymarket prices + the reference source (e.g. NWS/ECMWF ensemble forecasts for the resolution station), every few minutes, for 2–4 weeks.
-3. Backtest a single, pre-declared rule against that data, including spread + fees. Track closing-line value (did the price move toward you after entry?).
-4. Only then paper trade, then small real money, *if* eligibility (age/jurisdiction/venue) is confirmed.
+The scanner only says what's *tradeable and checkable*. It never says what's profitable. Everything after it is about testing one edge honestly.
+
+**Phase 0 — Eligibility gate (do this before Phase 2, ideally now).** ~30 min.
+- Confirm which venue you can legally trade on (international Polymarket lists the US as close-only; Polymarket US is a separate product).
+- Confirm that venue actually lists the shortlisted market types (e.g. daily weather). If it doesn't, the shortlist is moot. Re-scope before building anything else.
+
+**Phase 1 — Scanner (this spec).** ~1 day.
+- Output: shortlist of 2–4 market types. Run it at least twice (different times of day) before trusting it.
+
+**Phase 2 — Pick one niche, declare one hypothesis.**
+- Pick the top shortlist entry. Write the edge down *before* collecting data, in one sentence, with the entry rule and the cost it must beat.
+- Example (weather): "Ensemble forecasts for the resolution station imply a probability per temperature bucket. When the market's ask is below that probability by more than `entry_cost_cents` (half spread + one taker fee), buy it and hold to resolution."
+- Also write down the **kill criteria** up front, e.g. "if closing-line value is ≤ 0 after N = 100 trades, the niche is dead." When it's hit, move to the next shortlist item — don't tweak the rule.
+
+**Phase 3 — Recorder (2–4 weeks).**
+- Every few minutes for that niche only: Polymarket books/prices, the reference source *as it stood at that moment* (e.g. NWS/ECMWF forecasts for the station), and the final outcome (e.g. METAR high).
+- Shortcut worth trying first: Polymarket `prices-history` for closed events + archived historical forecasts. Only valid if the forecasts are **as-issued at that time**, not later reanalysis — otherwise it's lookahead bias, the thing that killed earlier strategies.
+
+**Phase 4 — Backtest the one rule.**
+- Include spread, taker fees, and fills walked against recorded books (not mid prices).
+- Primary metric: **closing-line value** (did the price move toward you after entry?). It's less noisy than P&L at small sample sizes. P&L secondary.
+- Apply the pre-declared kill criteria. No parameter sweeps.
+
+**Phase 5 — Paper trade, then small real money.**
+- Paper trade the identical rule live for 2–4 weeks. If it tracks the backtest, go live at $20 bets, scale only if CLV holds.
+- Only if Phase 0 confirmed eligibility (age 18+, allowed jurisdiction, venue).
