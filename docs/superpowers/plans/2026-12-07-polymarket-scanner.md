@@ -18,7 +18,7 @@
 - `run_id` format `%Y-%m-%dT%H%MZ` UTC, e.g. `2026-12-08T1430Z` (no colons — Windows paths).
 - Scan time is written once to `raw/meta.json` as `scan_time` (ISO UTC). `build`/`report` use it for `hours_to_end` and all time filters — **never `datetime.now()`**.
 - `clobTokenIds`, `outcomes`, `outcomePrices` are JSON strings → `json.loads`. Primary token = `token_ids[0]` (outcome `outcomes[0]`, stored as `primary_outcome`); "No side" = `token_ids[1]`. Never assume outcome is literally "Yes".
-- All price math in `metrics.py` uses `decimal.Decimal` built from the API's price/size **strings**. Convert to `float` only in the returned dict.
+- All price math in `metrics.py` uses `decimal.Decimal` built from the API's price/size **strings**. Float inputs (fee rate, config values) enter as `Decimal(str(x))`, never `Decimal(x)`. Convert to `float` only in the returned dict.
 - Best bid = `max(bid prices)`, best ask = `min(ask prices)`. Never index `[0]`/`[-1]`.
 - `$N` bet sizes are notional (price × shares). Fees are reported separately, never folded into fill cost.
 - `/books` responses are matched to requests by `asset_id`, never by list position.
@@ -31,9 +31,9 @@
 
 1. **Non-Yes/No outcomes** (sports: `["Lakers","Celtics"]`) → metrics use `token_ids[0]`, `primary_outcome == "Lakers"`. Test in Task 5.
 2. **`report` rebuilt days after `scan`** → `hours_to_end` and `fits_bankroll` identical to scan-time values. Test in Task 10.
-3. **`/books` batch returns tokens reordered or missing one** → books keyed by `asset_id`; missing token → null metrics + note `"no book"`, run continues. Tests in Tasks 6 and 7.
+3. **`/books` batch returns tokens reordered or missing one** → books keyed by `asset_id`; missing token → null metrics + note `"no book"`, run continues. Tests in Tasks 4, 6 and 10.
 4. **Same market id on two keyset pages** → appears once in rows. Test in Task 3.
-5. **Non-ASCII (`°F`, `≥`) in CSV/MD output** → files round-trip as UTF-8. Test in Task 10.
+5. **Non-ASCII (`°F`, `≥`) in CSV/MD output** → files round-trip as UTF-8. Test in Task 9.
 
 ---
 
@@ -146,7 +146,7 @@ tests/conftest.py, tests/fixtures/*.json, tests/test_*.py
 - [ ] **Step 1: Write the failing tests:**
   - `test_keyed_by_asset_id_even_if_reordered_or_missing`: request `["a","b","c"]`, transport returns books for `c, a` only → keys `{"a","c"}`, skipped `0` (a missing book isn't a failed request). **(Review Focus 3)**
   - `test_halves_batch_on_error_and_keeps_size`: `batch_size=4`, 8 tokens, transport returns 400 when `len(body) > 2` → all 8 books returned; every successful request after the first failure has `len(body) <= 2`.
-  - `test_skips_batch_when_halves_fail`: transport always 500 for token `"bad"`'s batch → `n_skipped` counts that batch's tokens, other books still returned.
+  - `test_skips_batch_when_halves_fail` (`backoff_base_s=0`, since 500 retries before halving): `batch_size=4`, tokens `[a, b, bad, c]`, any request containing `bad` → 500 → halves `[a, b]` OK, `[bad, c]` skipped → `n_skipped == 2`, books for `a, b` returned.
   - `test_forbidden_propagates`: 403 → `ClobForbidden`.
 - [ ] **Step 2:** Run → FAIL.
 - [ ] **Step 3:** Implement.
@@ -164,7 +164,8 @@ tests/conftest.py, tests/fixtures/*.json, tests/test_*.py
 - `uv run python -m pmscan.record_fixtures` (manual, network) writes:
   - `markets_page.json` — one `/markets/keyset?limit=100&closed=false` response.
   - `series_chicago.json` — `/series?slug=chicago-daily-weather` (trim `events` to 3).
-  - `weather_event.json` — `/events?slug=<first open event in that series>`.
+  - `weather_event.json` — `/events?slug=<first open event in that series>` (event shape; nested markets may lack `events[]`).
+  - `weather_markets.json` — that event's bucket markets in **listing shape** (`/markets?slug=<bucket slug>` per bucket, or `/markets/keyset` filtered), so each carries `events[0].seriesSlug/tags`. Parse, classify and pipeline tests use this file, not the nested event markets.
   - `books_weather.json` — `POST /books` for both tokens of 3 buckets of that event (6 books).
   - Derived, each with top-level `"_derived": "<how>"`: `book_empty_bids.json` (a real book with `bids: []`), `book_thin.json` (a real book with asks truncated to its best level only, so $100 can't fill).
 - Produces `parse.MarketRow` (dataclass) with fields:
@@ -174,9 +175,9 @@ tests/conftest.py, tests/fixtures/*.json, tests/test_*.py
   - `fee_rate`: `feeSchedule.rate` if present; else `0.0` if `feesEnabled is False`; else None + note `"fee rate unknown"`. `fee_exponent`: `feeSchedule.exponent` else 1.
 - `parse.orderbook_ok(row) -> bool` = `enable_order_book and accepting_orders`.
 
-- [ ] **Step 1:** Write `record_fixtures.py` using `Http`; run it once; inspect files (confirm the weather event description names the METAR station, e.g. KORD). Commit fixtures with the script.
+- [ ] **Step 1:** Write `record_fixtures.py` using `Http`; run it once; inspect files. Confirm (a) markets in `markets_page.json` and `weather_markets.json` carry `events[0].tags` and `events[0].seriesSlug` — **if they don't, stop**: classification depends on them, re-plan the event lookup before continuing; (b) the weather description names the METAR station (e.g. KORD). Commit fixtures with the script.
 - [ ] **Step 2: Write the failing tests:**
-  - `test_weather_bucket`: parse a market from `weather_event.json` → `outcomes == ["Yes","No"]`, `len(token_ids) == 2`, `"°F" in group_item_title`, `fee_rate == 0.01`, `series_slug.endswith("-daily-weather")`, `end_date.tzinfo is not None`.
+  - `test_weather_bucket`: parse a market from `weather_markets.json` → `outcomes == ["Yes","No"]`, `len(token_ids) == 2`, `"°F" in group_item_title`, `fee_rate == 0.01`, `series_slug.endswith("-daily-weather")`, `end_date.tzinfo is not None`.
   - `test_keyset_page_parses_all`: every market in `markets_page.json` parses without raising.
   - `test_non_yes_no_outcomes`: synthetic raw `outcomes='["Lakers","Celtics"]'`, two token ids → `primary_outcome == "Lakers"`, `token_ids[0]` is the Lakers token. **(Review Focus 1)**
   - `test_null_best_bid_stays_none`: `bestBid: None` → `gamma_best_bid is None`.
@@ -231,7 +232,7 @@ return cost                                      # whole book within T
   - `test_fee_values`: rate 0.01 at p=0.5 → `0.0025`; at p=0.05 → `0.000475`; rate 0.05 at 0.5 → `0.0125`.
   - `test_round_trip_and_entry` (fee 0.01): `round_trip_cost_cents ≈ 4.4982`, `entry_cost_cents ≈ 2.2491`.
   - `test_empty_bid_side`: bids `[]` → `best_bid None`, `mid None`, `spread_cents None`, `book_empty_side True`, fill_cost fields still computed from asks.
-  - `test_no_side`: no_book asks `[{"0.50","100"},{"0.49","146"}]` → `no_best_ask 0.49`, `no_fillable_usd_at_max_slippage 121.54` (2c).
+  - `test_no_side`: no_book asks `[{"price":"0.50","size":"100"},{"price":"0.49","size":"146"}]` → `no_best_ask 0.49`, `no_fillable_usd_at_max_slippage 121.54` (2c).
   - `test_missing_book`: `yes_book=None` → `best_ask None`, notes contain `"no book"`. **(Review Focus 3)**
   - `test_fee_exponent_flag`: exponent 2 → `fee_exponent_unexpected True`.
   - `test_fixture_books`: `book_empty_bids.json` → empty side flagged; `book_thin.json` → `fill_cost_100_avg_price is None`.
@@ -321,7 +322,7 @@ return cost                                      # whole book within T
 - `build(run_dir: Path, cfg: dict) -> tuple[pd.DataFrame, dict, dict]` → `(df, meta, books)`. Reads only `raw/markets.jsonl`, `raw/series.jsonl`, `raw/books.jsonl`, `raw/meta.json`. For every parsed market: `orderbook_ok`, `passed_prefilter` (using `meta["scan_time"]`), category, reference_source, kalshi_hint, station, `series_recurrence`, `hours_to_end`, and — for prefiltered rows — `book_metrics(books.get(token_ids[0]), books.get(token_ids[1]), ...)`, then `fits_bankroll`. `notes` joined with `"; "`. Writes `markets.parquet` and `markets.csv`. Adds stage counts to meta (`n_listed, n_orderbook, n_prefiltered, n_books, n_fits`).
 
 - [ ] **Step 1: Write the failing tests:**
-  - `test_scan_end_to_end_offline`: MockTransport routes `/markets/keyset` → fixture `markets_page.json` patched to include the weather markets from `weather_event.json` and no `next_cursor`; `/series` → `series_chicago.json`; `/books` → books from `books_weather.json` filtered to requested ids. Assert run dir has `raw/{markets,series,books}.jsonl`, `meta.json`, `markets.parquet`, `markets.csv`, `summary.md`, `categories.csv`, `series.csv`; at least one weather row has non-null `best_ask`.
+  - `test_scan_end_to_end_offline`: MockTransport routes `/markets/keyset` → fixture `markets_page.json` patched to include the markets from `weather_markets.json` and no `next_cursor`; `/series` → `series_chicago.json`; `/books` → books from `books_weather.json` filtered to requested ids. Assert run dir has `raw/{markets,series,books}.jsonl`, `meta.json`, `markets.parquet`, `markets.csv`, `summary.md`, `categories.csv`, `series.csv`; at least one weather row has non-null `best_ask`.
   - `test_build_uses_meta_scan_time`: after the scan above, set `meta.json` `scan_time` to a fixed value, call `build` twice with `datetime.now` irrelevant (no sleep needed — just assert) → `hours_to_end` for one row equals `(end_date - meta scan_time)` in hours exactly, and both builds give identical `hours_to_end` and `fits_bankroll` columns. **(Review Focus 2)**
   - `test_build_missing_book_doesnt_crash`: drop one prefiltered token from `books.jsonl` → that row has `best_ask` NaN/None and notes contain `"no book"`. **(Review Focus 3)**
 - [ ] **Step 2:** FAIL. **Step 3:** Implement. **Step 4:** PASS (`uv run pytest -v`, whole suite).
