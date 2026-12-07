@@ -171,6 +171,7 @@ One `pmscan scan` run:
 1. **List** all open markets via `/markets/keyset?limit=100&closed=false`, following `next_cursor`. Save the raw pages to `data/<run_id>/raw/markets.jsonl` (useful for re-processing without re-downloading). ~5 min.
    - Builder option: benchmark `/events/keyset` (nested markets) against the market listing; use whichever is faster, but output the same rows.
 2. **Parse** each market into a `MarketRow` (section 8). Skip markets with `enableOrderBook == false` or `acceptingOrders == false` but **count** them in the summary.
+   - **Series:** fetch each unique `seriesSlug` once via `GET /series?slug=...` and save to `data/<run_id>/raw/series.jsonl`. This gives `series_recurrence` and keeps `pmscan report` fully offline.
 3. **Prefilter** (cheap, Gamma fields only). A market goes to stage 4 only if:
    - `volume24hr ≥ prefilter.min_volume_24h` (default **$50**) **or** `liquidityNum ≥ prefilter.min_liquidity` (default **$200**)
    - `endDate` is in the future
@@ -199,7 +200,7 @@ min_volume_24h = 50
 min_liquidity = 200
 
 [fit]                              # "fits a small bankroll"
-max_spread_cents = 3.0
+max_spread_cents = 5.0             # 3.0 would reject the live Chicago weather sample (4c spread)
 min_fillable_usd = 50              # at max_slippage_cents, on the buy side
 min_hours_to_end = 1
 max_days_to_end = 30               # capital not locked up for months
@@ -312,7 +313,7 @@ Also set `reference_source = "kalshi?"` as a hint when the question text looks l
 2. Category table sorted by `n_fits_bankroll` descending.
 3. **Shortlist:** the top 10 series ranked by a transparent score. No hidden weights, and the score formula is printed in the report:
    `score = n_fits_bankroll_per_week × (1 if reference_source != "none" else 0) × min(1, median_fillable_usd / 100) / max(1, median_spread_cents)`
-   `n_fits_bankroll_per_week` comes from recurrence: daily × 7, weekly × 1, otherwise the open count.
+   `n_fits_bankroll_per_week = (n_fits_bankroll / n_open_events) × events_per_week`, where `n_open_events` = distinct open events in the series this snapshot and `events_per_week` = {hourly: 168, daily: 7, weekly: 1, monthly: 0.25}. Any other/missing recurrence → `n_fits_bankroll_per_week = n_fits_bankroll` (the open count).
 4. For each shortlisted series, show one example market with its live book: the top 3 levels on each side, plus the resolution text (first 300 chars).
 5. A "Caveats" footer: this measures tradeability only, not edge; it's a single snapshot; and the Gamma tags are imperfect.
 
