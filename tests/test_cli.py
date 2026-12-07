@@ -1,0 +1,26 @@
+import asyncio
+
+import pytest
+
+from conftest import SCAN_NOW, mock_api
+from pmscan import cli, pipeline
+from pmscan.config import load_config
+
+
+def test_report_command_offline(tmp_path, capsys):
+    run_dir = asyncio.run(pipeline.scan(load_config(), tmp_path, transport=mock_api(), now=SCAN_NOW))
+    (run_dir / "summary.md").unlink()
+    assert cli.main(["report", str(run_dir)]) == 0
+    assert (run_dir / "summary.md").exists()
+    assert "summary.md" in capsys.readouterr().out
+
+
+def test_report_missing_run_dir(tmp_path, capsys):
+    assert cli.main(["report", str(tmp_path / "nope")]) == 1
+    assert "no raw/meta.json" in capsys.readouterr().out
+
+
+def test_help_exits_zero():
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["--help"])
+    assert exc.value.code == 0
