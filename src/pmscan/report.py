@@ -185,7 +185,8 @@ def write_report(run_dir: Path, df: pd.DataFrame, meta: dict, books: dict[str, d
         out.append("_No series had a prefiltered market._")
     for i, r in enumerate(top.itertuples(), 1):
         out.append(
-            f"{i}. **{r.series_slug}** — score {r.score:.2f} — {r.recurrence or 'no recurrence'}, "
+            f"{i}. **{r.series_slug}** — score {r.score:.2f} — "
+            f"{'no recurrence' if _missing(r.recurrence) else r.recurrence}, "
             f"{r.category}, {r.n_fits_bankroll}/{r.n_open_markets} fit across {r.n_open_events} open events, "
             f"median spread {_fmt(r.median_spread_cents, '.1f', 'c')}, "
             f"median fillable ${_fmt(r.median_fillable_usd, ',.0f')}, reference: {r.reference_source}"

@@ -107,12 +107,15 @@ def test_write_report_utf8(tmp_path):
             "n_prefiltered": 4, "n_books": 4, "n_fits": 3, "n_skipped_book_tokens": 0, "n_failed_series": 0}
     books = {"y": {"bids": [{"price": "0.50", "size": "146"}, {"price": "0.51", "size": "6"}],
                    "asks": [{"price": "0.57", "size": "32"}, {"price": "0.55", "size": "142"}]}}
-    path = write_report(tmp_path, sample_df(), meta, books)
+    no_recurrence = mk(market_id="7", series_slug="one-off", series_recurrence=None, category="politics")
+    df = pd.concat([sample_df(), pd.DataFrame([no_recurrence])], ignore_index=True)
+    path = write_report(tmp_path, df, meta, books)
     text = path.read_text(encoding="utf-8")
     assert "°F" in text
     assert "Shortlist" in text and "Caveats" in text
     assert "listed 6" in text and "fits bankroll 3" in text
     assert "score =" in text
     assert "0.55" in text  # best ask level shown in the example book
+    assert "nan" not in text
     assert (tmp_path / "categories.csv").read_text(encoding="utf-8").startswith("category,")
     assert "chicago-daily-weather" in (tmp_path / "series.csv").read_text(encoding="utf-8")
