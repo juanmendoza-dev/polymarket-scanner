@@ -1,0 +1,22 @@
+[bankroll]
+bet_sizes_usd = [20, 50, 100]      # fill-cost computed for each
+max_slippage_cents = 2.0           # "fillable" = avg fill within this many cents of best price
+
+[prefilter]
+min_volume_24h = 50
+min_liquidity = 200
+
+[fit]                              # "fits a small bankroll"
+max_spread_cents = 5.0             # 3.0 would reject the live Chicago weather sample (4c spread)
+min_fillable_usd = 50              # at max_slippage_cents, on the buy side
+min_hours_to_end = 1
+max_days_to_end = 30               # capital not locked up for months
+
+[http]
+max_concurrency = 8
+books_batch_size = 100
+gamma_rps_cap = 15                 # ~50% of 300/10s
+clob_rps_cap = 25                  # ~50% of 500/10s for /books
+retries = 4
+backoff_base_s = 1.0
+user_agent = "Mozilla/5.0 (pmscan research scanner)"
