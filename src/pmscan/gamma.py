@@ -24,7 +24,8 @@ async def list_markets(http: Http, raw_path: Path, limit_pages: int | None = Non
     pages = []
     cursor = None
     while limit_pages is None or len(pages) < limit_pages:
-        params = {"limit": 100, "closed": "false"}
+        # include_tag puts tags[] on each market; events[0] in the listing carries none
+        params = {"limit": 100, "closed": "false", "include_tag": "true"}
         if cursor:
             params["after_cursor"] = cursor
         body = await http.get_json(GAMMA + "/markets/keyset", params=params)

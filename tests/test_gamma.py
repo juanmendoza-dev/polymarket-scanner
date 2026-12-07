@@ -35,6 +35,7 @@ async def test_follows_cursor_until_absent(tmp_path):
     assert calls[1].url.params["after_cursor"] == "c2"
     assert calls[0].url.params["closed"] == "false"
     assert calls[0].url.params["limit"] == "100"
+    assert calls[0].url.params["include_tag"] == "true"
 
 
 @pytest.mark.anyio
