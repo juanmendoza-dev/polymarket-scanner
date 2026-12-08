@@ -18,10 +18,12 @@ def passes_prefilter(row: MarketRow, scan_time: datetime, cfg: dict) -> bool:
 def fits_bankroll(m: dict, cfg: dict) -> bool:
     fit = cfg["fit"]
     spread, fillable, hours = m.get("spread_cents"), m.get("fillable_usd_at_max_slippage"), m.get("hours_to_end")
-    if not m.get("passed_prefilter") or m.get("book_empty_side") or None in (spread, fillable, hours):
+    mid = m.get("mid")
+    if not m.get("passed_prefilter") or m.get("book_empty_side") or None in (spread, fillable, hours, mid):
         return False
     return (
-        spread <= fit["max_spread_cents"]
+        fit["min_mid"] <= mid <= fit["max_mid"]
+        and spread <= fit["max_spread_cents"]
         and fillable >= fit["min_fillable_usd"]
         and fit["min_hours_to_end"] <= hours <= fit["max_days_to_end"] * 24
     )

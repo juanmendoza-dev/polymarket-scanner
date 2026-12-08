@@ -27,6 +27,7 @@ def fit_dict(**kw):
         passed_prefilter=True,
         book_empty_side=False,
         spread_cents=3.0,
+        mid=0.5,
         fillable_usd_at_max_slippage=80.0,
         hours_to_end=24.0,
     )
@@ -40,10 +41,11 @@ def test_hours_to_end():
 
 
 def test_prefilter_thresholds():
-    assert not passes_prefilter(mrow(volume_24h=49.99, liquidity=199.99), SCAN, CFG)
-    assert passes_prefilter(mrow(volume_24h=50), SCAN, CFG)
-    assert passes_prefilter(mrow(liquidity=200), SCAN, CFG)
-    assert passes_prefilter(mrow(volume_24h=None, liquidity=200), SCAN, CFG)
+    vol, liq = CFG["prefilter"]["min_volume_24h"], CFG["prefilter"]["min_liquidity"]
+    assert not passes_prefilter(mrow(volume_24h=vol - 0.01, liquidity=liq - 0.01), SCAN, CFG)
+    assert passes_prefilter(mrow(volume_24h=vol), SCAN, CFG)
+    assert passes_prefilter(mrow(liquidity=liq), SCAN, CFG)
+    assert passes_prefilter(mrow(volume_24h=None, liquidity=liq), SCAN, CFG)
 
 
 def test_prefilter_past_or_missing_end():
@@ -73,6 +75,11 @@ def test_prefilter_requires_orderbook():
         ({"spread_cents": None}, False),
         ({"fillable_usd_at_max_slippage": None}, False),
         ({"hours_to_end": None}, False),
+        ({"mid": 0.05}, True),
+        ({"mid": 0.0499}, False),
+        ({"mid": 0.95}, True),
+        ({"mid": 0.9501}, False),
+        ({"mid": None}, False),
     ],
 )
 def test_fits_boundaries(override, expected):
