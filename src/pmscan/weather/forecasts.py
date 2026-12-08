@@ -23,7 +23,6 @@ MODEL = "ecmwf_ifs025"
 RUN_STEP = timedelta(hours=6)
 FALLBACK_RUNS = 2  # if a run is missing, try the one 6h and then 12h earlier, never later
 FRESH = timedelta(hours=24)  # a run younger than this may just be unpublished; don't cache it as missing
-BATCH = 16
 
 log = logging.getLogger(__name__)
 UTC = timezone.utc
@@ -126,10 +125,10 @@ async def ensure_forecast(
 async def download_forecasts(
     http: Http, cache_dir: Path, jobs: list[tuple[Station, datetime]], now: datetime, max_calls: int | None
 ) -> dict:
-    """Make sure every (station, entry) has its run cached, oldest first. Raises QuotaExhausted on Open-Meteo's
-    daily limit; everything fetched so far stays cached, so a rerun resumes."""
+    """Make sure every (station, entry) has its run cached, oldest first, one request at a time (Open-Meteo
+    answers 429 "Too many concurrent requests" otherwise). Raises QuotaExhausted on the daily limit;
+    everything fetched so far stays cached, so a rerun resumes."""
     counts: Counter = Counter()
-    quota_hit: list[str] = []
     jobs = sorted(jobs, key=lambda j: j[1])
 
     def before_fetch():
@@ -137,38 +136,26 @@ async def download_forecasts(
             raise _BudgetReached
         counts["fetched"] += 1
 
-    async def job(st: Station, entry: datetime):
+    for i, (st, entry) in enumerate(jobs, 1):
         while True:
             try:
                 got = await ensure_forecast(http, cache_dir, st, entry, now, before_fetch)
             except _BudgetReached:
-                counts["not fetched (budget)"] += 1
-                return
+                return {**counts, "fetched": counts["fetched"], "stopped_at_budget": True}
             except RequestFailed as e:
                 if e.status != 429:
                     log.warning("forecast %s %s failed: %s", st.code, entry, e)
                     counts["failed"] += 1
-                    return
+                    break
                 reason = (e.body or "").lower()
-                if "daily" in reason:  # let the rest of the batch finish, then stop
-                    quota_hit.append(e.body)
-                    return
+                if "daily" in reason:
+                    raise QuotaExhausted(f"{e.body} ({counts['fetched']:,} calls made this run)")
                 wait = 600 if "hourly" in reason else 65
                 print(f"  open-meteo rate limit ({e.body}); waiting {wait}s", flush=True)
                 await asyncio.sleep(wait)
                 continue
             counts["ok" if got else "no run available"] += 1
-            return
-
-    for i in range(0, len(jobs), BATCH):
-        async with asyncio.TaskGroup() as tg:
-            for st, entry in jobs[i : i + BATCH]:
-                tg.create_task(job(st, entry))
-        if quota_hit:
-            raise QuotaExhausted(f"{quota_hit[0]} ({counts['fetched']:,} calls made this run)")
-        done = min(i + BATCH, len(jobs))
-        if done // 500 != i // 500 or done == len(jobs):
-            print(f"  forecasts: {done:,}/{len(jobs):,} city-days, {counts['fetched']:,} calls", flush=True)
-        if counts["not fetched (budget)"]:
             break
-    return {**counts, "fetched": counts["fetched"], "stopped_at_budget": bool(counts["not fetched (budget)"])}
+        if i % 500 == 0 or i == len(jobs):
+            print(f"  forecasts: {i:,}/{len(jobs):,} city-days, {counts['fetched']:,} calls", flush=True)
+    return {**counts, "fetched": counts["fetched"], "stopped_at_budget": False}

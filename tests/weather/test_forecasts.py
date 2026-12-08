@@ -182,3 +182,25 @@ async def test_download_respects_call_budget(tmp_path):
     assert len(calls) == 3
     assert counts["fetched"] == len(calls)
     assert counts["stopped_at_budget"] is True
+
+
+@pytest.mark.anyio
+async def test_open_meteo_gets_one_request_at_a_time(tmp_path):
+    """Open-Meteo answers 429 "Too many concurrent requests" to parallel calls."""
+    import asyncio
+
+    inflight, peak = 0, 0
+
+    async def handler(req):
+        nonlocal inflight, peak
+        inflight += 1
+        peak = max(peak, inflight)
+        await asyncio.sleep(0.01)
+        inflight -= 1
+        return httpx.Response(200, json=SINGLE_RUN)
+
+    jobs = [(KORD, utc(2026, 6, d, 23)) for d in range(1, 9)]
+    async with Http(CFG, transport=httpx.MockTransport(handler)) as http:
+        counts = await download_forecasts(http, tmp_path, jobs, now=utc(2026, 12, 8), max_calls=None)
+    assert counts["ok"] == 8
+    assert peak == 1
