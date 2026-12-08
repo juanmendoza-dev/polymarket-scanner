@@ -33,3 +33,29 @@ def test_help_exits_zero():
     with pytest.raises(SystemExit) as exc:
         cli.main(["--help"])
     assert exc.value.code == 0
+
+
+def test_backtest_download_only_passes_flags(monkeypatch, capsys):
+    from pmscan.weather import commands
+
+    seen = {}
+
+    async def fake_download(cfg, http, now, refresh_events, max_forecast_calls):
+        seen.update(refresh=refresh_events, max_calls=max_forecast_calls, series=len(cfg["weather"]["series"]))
+        return {"city_days": 1, "forecast_jobs": 1, "forecasts": {"fetched": 1, "stopped_at_budget": False}}
+
+    monkeypatch.setattr(commands, "download", fake_download)
+    assert cli.main(["backtest", "--download-only", "--max-forecast-calls", "50", "--refresh-events"]) == 0
+    assert seen == {"refresh": True, "max_calls": 50, "series": 49}
+
+
+def test_backtest_quota_is_a_clean_stop(monkeypatch, capsys):
+    from pmscan.weather import commands
+    from pmscan.weather.forecasts import QuotaExhausted
+
+    async def quota(*args, **kwargs):
+        raise QuotaExhausted("Daily API request limit exceeded")
+
+    monkeypatch.setattr(commands, "download", quota)
+    assert cli.main(["backtest", "--download-only"]) == 3
+    assert "rerun" in capsys.readouterr().out

@@ -1,12 +1,35 @@
 import argparse
 import asyncio
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
 from pmscan import pipeline
 from pmscan.config import load_config
-from pmscan.http import ClobForbidden
+from pmscan.http import ClobForbidden, Http
 from pmscan.report import write_report
+from pmscan.weather import commands
+from pmscan.weather.forecasts import QuotaExhausted
+
+
+async def _backtest(cfg: dict, args) -> int:
+    async with Http(cfg["http"]) as http:
+        try:
+            got = await commands.download(
+                cfg, http, datetime.now(timezone.utc), args.refresh_events, args.max_forecast_calls
+            )
+        except QuotaExhausted as e:
+            print(f"stopped: Open-Meteo's daily limit is used up ({e}).")
+            print("Everything downloaded so far is cached. rerun after the limit resets and it resumes.")
+            return 3
+    fc = got["forecasts"]
+    print(f"forecasts: {fc}")
+    if fc.get("stopped_at_budget"):
+        print("stopped at --max-forecast-calls; rerun to continue")
+    if args.download_only:
+        return 0
+    print("error: the backtest step isn't built yet, use --download-only")
+    return 1
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -24,8 +47,17 @@ def main(argv: list[str] | None = None) -> int:
     report.add_argument("run_dir")
     report.add_argument("--config", default="config.toml")
 
+    bt = sub.add_parser("backtest", help="weather edge test: download (cached), run the frozen rule, write summary")
+    bt.add_argument("--config", default="config.toml")
+    bt.add_argument("--download-only", action="store_true", help="fill the cache and stop")
+    bt.add_argument("--refresh-events", action="store_true", help="re-list closed events to pick up new days")
+    bt.add_argument("--max-forecast-calls", type=int, default=None, help="stop after this many Open-Meteo calls")
+
     args = parser.parse_args(argv)
     cfg = load_config(args.config)
+
+    if args.command == "backtest":
+        return asyncio.run(_backtest(cfg, args))
 
     if args.command == "scan":
         try:
