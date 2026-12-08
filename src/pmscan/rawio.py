@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 
 
@@ -22,3 +23,11 @@ def write_json(path: Path, obj) -> None:
 
 def read_json(path: Path):
     return json.loads(path.read_text(encoding="utf-8"))
+
+
+def write_json_atomic(path: Path, obj) -> None:
+    """Write via a temp file + rename, so an interrupted run never leaves a half-written cache file."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(obj, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp, path)
