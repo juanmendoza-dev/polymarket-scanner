@@ -34,6 +34,14 @@ def run_reply(run: str) -> dict:
     return body
 
 
+def tz_reply(req) -> httpx.Response:
+    """Time zones for the requested coordinates, nearest recorded location each."""
+    recorded = load_fixture("weather/timezones.json")
+    lats = [float(x) for x in req.url.params["latitude"].split(",")]
+    body = [min(recorded, key=lambda r: abs(r["latitude"] - lat)) for lat in lats]
+    return httpx.Response(200, json=body if len(body) > 1 else body[0])
+
+
 def offline_api():
     """Gamma, station lookup and Open-Meteo, served from fixtures."""
     events = {"chicago-daily-weather": [CHICAGO], "london-daily-weather": [LONDON]}
@@ -47,7 +55,7 @@ def offline_api():
         if host == "aviationweather.gov":
             return httpx.Response(200, json=load_fixture("weather/stationinfo.json"))
         if host == "api.open-meteo.com":
-            return httpx.Response(200, json=load_fixture("weather/timezones.json"))
+            return tz_reply(req)
         if host == "single-runs-api.open-meteo.com":
             return httpx.Response(200, json=run_reply(p["run"]))
         if host == "clob.polymarket.com" and req.url.path == "/batch-prices-history":

@@ -8,7 +8,7 @@ from pmscan import pipeline
 from pmscan.config import load_config
 from pmscan.http import ClobForbidden, Http
 from pmscan.report import write_report
-from pmscan.weather import commands
+from pmscan.weather import commands, live
 from pmscan.weather.forecasts import QuotaExhausted
 
 
@@ -36,6 +36,22 @@ async def _backtest(cfg: dict, args) -> int:
     return 0
 
 
+async def _check(cfg: dict) -> int:
+    async with Http(cfg["http"]) as http:
+        picks, skips = await live.check(cfg, http, datetime.now(timezone.utc))
+    for p in picks:
+        when = "comparable" if p["comparable"] else f"NOT comparable ({p['minutes_from_entry']:+} min from 18:00 local)"
+        print(
+            f"pick {p['slug']}: {p['bucket']} prob {p['prob']:.2f} ask {p['ask']:.3f} cost {p['cost']:.3f} "
+            f"edge {p['edge']:+.3f}, ${p['fillable_usd']:.0f} fillable, run {p['run']}, {when}"
+        )
+    for reason, n in sorted(skips.items()):
+        print(f"skipped {reason}: {n}")
+    path = Path(cfg["weather"]["paper_csv"])
+    print(f"{live.append_picks(path, picks)} new picks logged to {path} ({len(picks)} found)")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     sys.stdout.reconfigure(encoding="utf-8")  # Windows consoles default to cp1252; °F would crash
 
@@ -57,11 +73,16 @@ def main(argv: list[str] | None = None) -> int:
     bt.add_argument("--refresh-events", action="store_true", help="re-list closed events to pick up new days")
     bt.add_argument("--max-forecast-calls", type=int, default=None, help="stop after this many Open-Meteo calls")
 
+    chk = sub.add_parser("check", help="weather: tomorrow's markets vs live books, log paper picks")
+    chk.add_argument("--config", default="config.toml")
+
     args = parser.parse_args(argv)
     cfg = load_config(args.config)
 
     if args.command == "backtest":
         return asyncio.run(_backtest(cfg, args))
+    if args.command == "check":
+        return asyncio.run(_check(cfg))
 
     if args.command == "scan":
         try:

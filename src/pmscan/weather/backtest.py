@@ -75,6 +75,10 @@ def _winner_c(cd: CityDay) -> tuple[float, float]:
     return to_c(b.lo, b.unit), to_c(b.hi, b.unit)
 
 
+def fit_days(past: list[Day]) -> tuple[float, float]:
+    return fit([(p.high_c, *_winner_c(p.cd)) for p in past])
+
+
 def score_days(days: list[Day]) -> tuple[list[Scored], Counter]:
     """Model probabilities for every city-day that has 30+ resolved past days and usable prices."""
     groups: dict[tuple, list[Day]] = defaultdict(list)
@@ -97,7 +101,7 @@ def score_days(days: list[Day]) -> tuple[list[Scored], Counter]:
         if not sum_ok(d.mids):
             skips["price sum off"] += 1
             continue
-        bias, sigma = fit([(p.high_c, *_winner_c(p.cd)) for p in past])
+        bias, sigma = fit_days(past)
         scored.append(Scored(d, bucket_probs(d.high_c + bias, sigma, d.cd.buckets), bias, sigma, len(past)))
     return scored, skips
 

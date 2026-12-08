@@ -71,3 +71,28 @@ def test_backtest_prints_verdict(monkeypatch, capsys, tmp_path):
     assert cli.main(["backtest"]) == 0
     out = capsys.readouterr().out
     assert "verdict: Unclear" in out and "summary.md" in out
+
+
+def test_check_logs_picks(monkeypatch, capsys):
+    from collections import Counter
+
+    from pmscan.weather import live
+
+    pick = {"slug": "highest-temperature-in-chicago-on-december-8-2026", "bucket": "46-47°F", "prob": 0.61,
+            "ask": 0.4, "cost": 0.4024, "edge": 0.2076, "fillable_usd": 75.0, "comparable": True,
+            "minutes_from_entry": -12, "run": "2026-12-07T12"}
+    logged = {}
+
+    async def fake_check(cfg, http, now):
+        return [pick], Counter({"warm-up": 2})
+
+    def fake_append(path, picks):
+        logged.update(path=path, picks=picks)
+        return 1
+
+    monkeypatch.setattr(live, "check", fake_check)
+    monkeypatch.setattr(live, "append_picks", fake_append)
+    assert cli.main(["check"]) == 0
+    out = capsys.readouterr().out
+    assert "46-47°F" in out and "warm-up: 2" in out and "1 new" in out
+    assert str(logged["path"]).replace("\\", "/").endswith("data/paper.csv")
