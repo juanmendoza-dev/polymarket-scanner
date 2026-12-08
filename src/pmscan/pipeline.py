@@ -30,6 +30,8 @@ def build(run_dir: Path, cfg: dict) -> tuple[pd.DataFrame, dict, dict]:
     series = {s["slug"]: s for s in read_jsonl(raw / "series.jsonl")}
     books = books_from_raw(read_jsonl(raw / "books.jsonl"))
     bank = cfg["bankroll"]
+    # books were only fetched for markets passing the scan-time prefilter; a looser one now can't add any
+    scan_cfg = {"prefilter": meta["prefilter"]} if "prefilter" in meta else cfg
 
     records = []
     for market in markets_from_raw(read_jsonl(raw / "markets.jsonl")):
@@ -44,7 +46,7 @@ def build(run_dir: Path, cfg: dict) -> tuple[pd.DataFrame, dict, dict]:
             station=classify.station(row) if category.startswith("weather") else None,
             series_recurrence=(series.get(row.series_slug) or {}).get("recurrence"),
             orderbook_ok=orderbook_ok(row),
-            passed_prefilter=passes_prefilter(row, scan_time, cfg),
+            passed_prefilter=passes_prefilter(row, scan_time, cfg) and passes_prefilter(row, scan_time, scan_cfg),
             hours_to_end=hours_to_end(row.end_date, scan_time),
         )
         tokens = row.token_ids
@@ -76,7 +78,7 @@ def build(run_dir: Path, cfg: dict) -> tuple[pd.DataFrame, dict, dict]:
     )
     write_json(raw / "meta.json", meta)
     df.to_parquet(run_dir / "markets.parquet", index=False)
-    df.to_csv(run_dir / "markets.csv", index=False, encoding="utf-8")
+    df.to_csv(run_dir / "markets.csv", index=False, encoding="utf-8-sig")  # BOM so Excel reads °F right
     return df, meta, books
 
 
@@ -93,7 +95,7 @@ async def scan(
     run_dir = Path(out_dir) / run_id
     raw = run_dir / "raw"
     raw.mkdir(parents=True, exist_ok=False)
-    meta = {"run_id": run_id, "scan_time": scan_time.isoformat()}
+    meta = {"run_id": run_id, "scan_time": scan_time.isoformat(), "prefilter": cfg["prefilter"]}
     write_json(raw / "meta.json", meta)
 
     async with Http(cfg["http"], transport=transport) as http:

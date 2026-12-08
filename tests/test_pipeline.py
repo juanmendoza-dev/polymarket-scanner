@@ -74,6 +74,26 @@ async def test_scan_refuses_to_reuse_run_dir(tmp_path):
         await run_scan(tmp_path)
 
 
+def test_looser_prefilter_at_report_time_cant_exceed_scan(tmp_path):
+    import asyncio
+
+    strict = json.loads(json.dumps(CFG))
+    strict["prefilter"] = {"min_volume_24h": 3000, "min_liquidity": 1e12}
+    run_dir = asyncio.run(pipeline.scan(strict, tmp_path, transport=mock_api(), now=SCAN_NOW))
+    scanned = read_json(run_dir / "raw" / "meta.json")["n_prefiltered"]
+    df, meta, _ = pipeline.build(run_dir, CFG)  # looser than the scan
+    assert 0 < scanned < len(df)
+    assert meta["n_prefiltered"] == scanned
+
+
+def test_csv_has_bom_for_excel(tmp_path):
+    import asyncio
+
+    run_dir = asyncio.run(run_scan(tmp_path))
+    for name in ["markets.csv", "categories.csv", "series.csv"]:
+        assert (run_dir / name).read_bytes().startswith(b"\xef\xbb\xbf"), name
+
+
 def test_build_rebuilds_with_new_config(tmp_path):
     import asyncio
 

@@ -149,8 +149,8 @@ def write_report(
     run_dir = Path(run_dir)
     cats = category_table(df)
     series = series_table(df)
-    cats.to_csv(run_dir / "categories.csv", index=False, encoding="utf-8")
-    series.to_csv(run_dir / "series.csv", index=False, encoding="utf-8")
+    cats.to_csv(run_dir / "categories.csv", index=False, encoding="utf-8-sig")
+    series.to_csv(run_dir / "series.csv", index=False, encoding="utf-8-sig")
 
     duration = meta.get("duration_s")
     dur = f"{int(duration) // 60}m {int(duration) % 60:02d}s" if duration is not None else "?"
@@ -164,6 +164,10 @@ def write_report(
         f"skipped book tokens: {meta.get('n_skipped_book_tokens', 0)} · failed series lookups: "
         f"{meta.get('n_failed_series', 0)}",
         "",
+    ]
+    if "finished_at" not in meta:
+        out += ["**INCOMPLETE SCAN: the scan never finished, so this is built from partial raw data.**", ""]
+    out += [
         "## Categories",
         "",
         _md_table(

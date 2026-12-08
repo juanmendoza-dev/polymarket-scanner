@@ -87,6 +87,13 @@ def test_shortlist_excludes_configured_categories(tmp_path):
     assert "btc-5m" in (tmp_path / "series.csv").read_text(encoding="utf-8")
 
 
+def test_incomplete_scan_is_flagged(tmp_path):
+    text = write_report(tmp_path, sample_df(), {"run_id": "r"}, {}).read_text(encoding="utf-8")
+    assert "INCOMPLETE SCAN" in text
+    done = write_report(tmp_path, sample_df(), {"run_id": "r", "finished_at": "x"}, {}).read_text(encoding="utf-8")
+    assert "INCOMPLETE" not in done
+
+
 def test_score_missing_medians():
     assert series_score(3, 1, "daily", "x", None, 2.0) == 0
 
@@ -135,5 +142,5 @@ def test_write_report_utf8(tmp_path):
     assert "score =" in text
     assert "0.55" in text  # best ask level shown in the example book
     assert "nan" not in text
-    assert (tmp_path / "categories.csv").read_text(encoding="utf-8").startswith("category,")
+    assert (tmp_path / "categories.csv").read_text(encoding="utf-8-sig").startswith("category,")
     assert "chicago-daily-weather" in (tmp_path / "series.csv").read_text(encoding="utf-8")
