@@ -78,6 +78,31 @@ async def test_decodes_utf8():
 
 
 @pytest.mark.anyio
+async def test_dropped_connection_is_retried():
+    def handler(req, n):
+        if n == 1:
+            raise httpx.ConnectError("reset", request=req)
+        if n == 2:
+            raise httpx.RemoteProtocolError("peer closed", request=req)
+        return httpx.Response(200, json={"ok": 1})
+
+    http, calls = make_http(handler)
+    async with http:
+        assert await http.get_json(GAMMA + "/x") == {"ok": 1}
+    assert len(calls) == 3
+
+
+@pytest.mark.anyio
+async def test_non_json_200_is_retried():
+    http, calls = make_http(
+        lambda req, n: httpx.Response(200, content=b"<html>cf</html>") if n == 1 else httpx.Response(200, json=[1])
+    )
+    async with http:
+        assert await http.get_json(GAMMA + "/x") == [1]
+    assert len(calls) == 2
+
+
+@pytest.mark.anyio
 async def test_timeout_is_retried():
     def handler(req, n):
         if n == 1:

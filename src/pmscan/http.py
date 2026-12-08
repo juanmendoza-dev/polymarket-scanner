@@ -83,12 +83,16 @@ class Http:
             try:
                 async with self.sem:
                     resp = await self.client.request(method, url, **kwargs)
-            except httpx.TimeoutException as e:
-                last_error, status = f"timeout: {e}", None
+            except httpx.TransportError as e:  # timeouts, resets, dropped connections
+                last_error, status = f"{type(e).__name__}: {e}", None
                 continue
-            if resp.status_code == 200:
-                return json.loads(resp.content.decode("utf-8"))
             status = resp.status_code
+            if status == 200:
+                try:
+                    return json.loads(resp.content.decode("utf-8"))
+                except ValueError:  # e.g. a Cloudflare HTML page with a 200
+                    last_error = "non-JSON 200 body"
+                    continue
             if status == 403 and host == urlparse(CLOB).netloc:
                 raise ClobForbidden(
                     f"403 from {url}: CLOB rejected the request, almost always a missing/blocked "
