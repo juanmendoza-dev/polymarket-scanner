@@ -122,6 +122,30 @@ async def ensure_forecast(
     return None
 
 
+async def ensure_with_waits(
+    http: Http,
+    cache_dir: Path,
+    st: Station,
+    entry: datetime,
+    now: datetime,
+    before_fetch: Callable[[], None] | None = None,
+) -> tuple[datetime, dict] | None:
+    """ensure_forecast that sits out Open-Meteo's minute/hour/concurrency 429s and raises QuotaExhausted on the
+    daily one."""
+    while True:
+        try:
+            return await ensure_forecast(http, cache_dir, st, entry, now, before_fetch)
+        except RequestFailed as e:
+            if e.status != 429:
+                raise
+            reason = (e.body or "").lower()
+            if "daily" in reason:
+                raise QuotaExhausted(e.body)
+            wait = 600 if "hourly" in reason else 65
+            print(f"  open-meteo said wait ({e.body}); waiting {wait}s", flush=True)
+            await asyncio.sleep(wait)
+
+
 async def download_forecasts(
     http: Http, cache_dir: Path, jobs: list[tuple[Station, datetime]], now: datetime, max_calls: int | None
 ) -> dict:
@@ -137,25 +161,17 @@ async def download_forecasts(
         counts["fetched"] += 1
 
     for i, (st, entry) in enumerate(jobs, 1):
-        while True:
-            try:
-                got = await ensure_forecast(http, cache_dir, st, entry, now, before_fetch)
-            except _BudgetReached:
-                return {**counts, "fetched": counts["fetched"], "stopped_at_budget": True}
-            except RequestFailed as e:
-                if e.status != 429:
-                    log.warning("forecast %s %s failed: %s", st.code, entry, e)
-                    counts["failed"] += 1
-                    break
-                reason = (e.body or "").lower()
-                if "daily" in reason:
-                    raise QuotaExhausted(f"{e.body} ({counts['fetched']:,} calls made this run)")
-                wait = 600 if "hourly" in reason else 65
-                print(f"  open-meteo rate limit ({e.body}); waiting {wait}s", flush=True)
-                await asyncio.sleep(wait)
-                continue
+        try:
+            got = await ensure_with_waits(http, cache_dir, st, entry, now, before_fetch)
+        except _BudgetReached:
+            return {**counts, "fetched": counts["fetched"], "stopped_at_budget": True}
+        except QuotaExhausted as e:
+            raise QuotaExhausted(f"{e} ({counts['fetched']:,} calls made this run)")
+        except RequestFailed as e:
+            log.warning("forecast %s %s failed: %s", st.code, entry, e)
+            counts["failed"] += 1
+        else:
             counts["ok" if got else "no run available"] += 1
-            break
         if i % 500 == 0 or i == len(jobs):
             print(f"  forecasts: {i:,}/{len(jobs):,} city-days, {counts['fetched']:,} calls", flush=True)
     return {**counts, "fetched": counts["fetched"], "stopped_at_budget": False}

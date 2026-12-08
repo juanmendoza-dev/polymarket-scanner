@@ -12,7 +12,7 @@ from pmscan.http import Http
 from pmscan.metrics import best_ask, best_bid, fillable_usd, levels, taker_fee_per_share
 from pmscan.weather.backtest import assemble, fit_days
 from pmscan.weather.events import clean, download_events
-from pmscan.weather.forecasts import daily_high, ensure_forecast, entry_time
+from pmscan.weather.forecasts import daily_high, ensure_with_waits, entry_time
 from pmscan.weather.model import bucket_probs
 from pmscan.weather.rule import FEE_RATE, MIN_PAST_DAYS, STAKE, choose, cost_per_share, sum_ok
 from pmscan.weather.stations import load_stations
@@ -63,7 +63,7 @@ async def check(cfg: dict, http: Http, now: datetime) -> tuple[list[dict], Count
         if len(past) < MIN_PAST_DAYS:
             skips["warm-up"] += 1
             continue
-        got = await ensure_forecast(http, cache, st, now, now)
+        got = await ensure_with_waits(http, cache, st, now, now)
         high = daily_high(got[1], cd.target, st.tz) if got else None
         if high is None:
             skips["no forecast"] += 1

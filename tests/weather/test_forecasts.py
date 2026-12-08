@@ -204,3 +204,32 @@ async def test_open_meteo_gets_one_request_at_a_time(tmp_path):
         counts = await download_forecasts(http, tmp_path, jobs, now=utc(2026, 12, 8), max_calls=None)
     assert counts["ok"] == 8
     assert peak == 1
+
+
+@pytest.mark.anyio
+async def test_waits_out_a_concurrency_429(tmp_path, monkeypatch):
+    from pmscan.weather import forecasts
+
+    waits = []
+
+    async def no_sleep(s):
+        waits.append(s)
+
+    monkeypatch.setattr(forecasts.asyncio, "sleep", no_sleep)
+    replies = iter([httpx.Response(429, json={"reason": "Too many concurrent requests", "error": True})] * 5)
+    transport, _ = serve(lambda req: next(replies, httpx.Response(200, json=SINGLE_RUN)))
+    async with Http(CFG, transport=transport) as http:
+        run, _ = await forecasts.ensure_with_waits(http, tmp_path, KORD, utc(2026, 6, 30, 23), utc(2026, 12, 8))
+    assert run == utc(2026, 6, 30, 12)
+    assert 65 in waits
+
+
+@pytest.mark.anyio
+async def test_daily_429_raises_quota(tmp_path):
+    from pmscan.weather import forecasts
+
+    reply = httpx.Response(429, json={"reason": "Daily API request limit exceeded. Please try again tomorrow."})
+    transport, _ = serve(lambda req: reply)
+    async with Http(CFG, transport=transport) as http:
+        with pytest.raises(QuotaExhausted):
+            await forecasts.ensure_with_waits(http, tmp_path, KORD, utc(2026, 6, 30, 23), utc(2026, 12, 8))

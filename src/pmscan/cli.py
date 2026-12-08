@@ -38,7 +38,11 @@ async def _backtest(cfg: dict, args) -> int:
 
 async def _check(cfg: dict) -> int:
     async with Http(cfg["http"]) as http:
-        picks, skips = await live.check(cfg, http, datetime.now(timezone.utc))
+        try:
+            picks, skips = await live.check(cfg, http, datetime.now(timezone.utc))
+        except QuotaExhausted as e:
+            print(f"stopped: {e}. Nothing was logged; rerun after Open-Meteo's daily limit resets.")
+            return 3
     for p in picks:
         when = "comparable" if p["comparable"] else f"NOT comparable ({p['minutes_from_entry']:+} min from 18:00 local)"
         print(
