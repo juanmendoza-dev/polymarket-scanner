@@ -20,9 +20,10 @@ class ClobForbidden(Exception):
 
 
 class RequestFailed(Exception):
-    def __init__(self, message: str, status: int | None = None):
-        super().__init__(message)
+    def __init__(self, message: str, status: int | None = None, body: str | None = None):
+        super().__init__(message if body is None else f"{message}: {body}")
         self.status = status
+        self.body = body
 
 
 class _Bucket:
@@ -49,6 +50,12 @@ class Http:
             urlparse(GAMMA).netloc: _Bucket(cfg_http["gamma_rps_cap"]),
             urlparse(CLOB).netloc: _Bucket(cfg_http["clob_rps_cap"]),
         }
+        if "openmeteo_rps_cap" in cfg_http:  # one quota across Open-Meteo hosts
+            meteo = _Bucket(cfg_http["openmeteo_rps_cap"])
+            self.buckets["single-runs-api.open-meteo.com"] = meteo
+            self.buckets["api.open-meteo.com"] = meteo
+        if "aviationweather_rps_cap" in cfg_http:
+            self.buckets["aviationweather.gov"] = _Bucket(cfg_http["aviationweather_rps_cap"])
         self.client = httpx.AsyncClient(
             headers={"User-Agent": cfg_http["user_agent"]},
             timeout=30.0,
@@ -87,6 +94,7 @@ class Http:
                 last_error, status = f"{type(e).__name__}: {e}", None
                 continue
             status = resp.status_code
+            body = resp.content[:300].decode("utf-8", "replace")
             if status == 200:
                 try:
                     return json.loads(resp.content.decode("utf-8"))
@@ -99,7 +107,9 @@ class Http:
                     "User-Agent. Check [http].user_agent in config.toml."
                 )
             if status not in RETRYABLE:
-                raise RequestFailed(f"{method} {url} -> HTTP {status}", status)
+                raise RequestFailed(f"{method} {url} -> HTTP {status}", status, body)
             last_error = f"HTTP {status}"
             log.warning("%s %s -> %s, retry %d/%d", method, url, last_error, attempt + 1, self.retries)
-        raise RequestFailed(f"{method} {url} failed after {self.retries} retries: {last_error}", status)
+        raise RequestFailed(
+            f"{method} {url} failed after {self.retries} retries: {last_error}", status, body if status else None
+        )

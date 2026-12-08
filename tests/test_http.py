@@ -113,3 +113,20 @@ async def test_timeout_is_retried():
     async with http:
         assert await http.get_json(GAMMA + "/x") == {"ok": 1}
     assert len(calls) == 2
+
+
+@pytest.mark.anyio
+async def test_error_body_kept():
+    body = {"error": True, "reason": "The requested model run is not available"}
+    http, _ = make_http(lambda req, n: httpx.Response(400, json=body))
+    async with http:
+        with pytest.raises(RequestFailed) as exc:
+            await http.get_json("https://single-runs-api.open-meteo.com/v1/forecast")
+    assert "not available" in exc.value.body
+
+
+def test_openmeteo_host_is_rate_limited():
+    http = Http({**CFG, "openmeteo_rps_cap": 1.3, "aviationweather_rps_cap": 2})
+    assert http.buckets["single-runs-api.open-meteo.com"] is http.buckets["api.open-meteo.com"]
+    assert http.buckets["single-runs-api.open-meteo.com"].interval == pytest.approx(1 / 1.3)
+    assert "aviationweather.gov" in http.buckets
