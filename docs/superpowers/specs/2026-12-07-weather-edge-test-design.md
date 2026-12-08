@@ -1,7 +1,7 @@
 # Weather edge test — design
 
 Date: 2026-12-07
-Status: draft, waiting for approval.
+Status: approved, not built yet.
 
 ## Why
 
@@ -81,7 +81,7 @@ uv run pmscan score             # fills in results for resolved paper picks
 ## Constraints
 
 - Python, same repo and package. Reuse the existing HTTP client and fee math.
-- Cache every download under `data/cache/` so reruns are offline and repeatable.
+- Cache every download under `data/cache/` so reruns are offline and repeatable. An interrupted download resumes where it stopped.
 - Tests use recorded fixtures, no network. Must include one that fails if a later forecast run or later price is used.
 - Open-Meteo's free tier is rate limited and meant for non-commercial use. Fine for research. Recheck the terms before trading on it.
 
