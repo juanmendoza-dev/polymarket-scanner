@@ -4,13 +4,18 @@ max_slippage_cents = 2.0           # "fillable" = avg fill within this many cent
 
 [prefilter]
 min_volume_24h = 50
-min_liquidity = 200
+min_liquidity = 1000               # 200 let 53k markets through (dead props with resting orders); 1000 → ~33k, keeps 93% of fits
 
 [fit]                              # "fits a small bankroll"
 max_spread_cents = 5.0             # 3.0 would reject the live Chicago weather sample (4c spread)
 min_fillable_usd = 50              # at max_slippage_cents, on the buy side
 min_hours_to_end = 1
 max_days_to_end = 30               # capital not locked up for months
+min_mid = 0.05                     # longshots (1c) show tiny cent spreads but a tick is a huge % of price
+max_mid = 0.95
+
+[report]
+shortlist_exclude_categories = ["crypto-shortterm"]   # speed/latency edges are off the table (spec §1)
 
 [http]
 max_concurrency = 8
