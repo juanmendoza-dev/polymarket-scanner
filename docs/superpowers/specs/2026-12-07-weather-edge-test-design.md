@@ -34,20 +34,20 @@ No orders, wallet or API keys. No intraday or speed trading. No ML. No UI. No al
 
 ## Verified data (probed 2026-12-07)
 
-- **Past events:** `gamma /events?series_slug=...&closed=true` (100 per page). Chicago goes back to at least 2026-08-28.
+- **Past events:** `gamma /events?series_slug=...&closed=true` (100 per page, `offset` works). 48 cities with a station code, about 11,900 city-days since 2026-04-03.
 - **Outcomes:** closed markets carry `outcomePrices` of `["1","0"]` or `["0","1"]`. Use these, not our own weather readings.
-- **Past prices:** `clob /prices-history?market=&startTs=&endTs=&fidelity=60` returns hourly points back to at least 2026-08-28. `interval=max` returns nothing for markets older than about 30 days, so always pass `startTs`/`endTs`.
-- **Past forecasts:** `single-runs-api.open-meteo.com/v1/forecast?run=...` returns one specific model run. `ecmwf_ifs025` and `gfs_seamless` work for 2026-08-27 and not for 2026-03-01.
+- **Past prices:** `clob /prices-history?market=&startTs=&endTs=&fidelity=60` returns hourly points back to at least 2026-04. `interval=max` returns nothing for markets older than about 30 days, so always pass `startTs`/`endTs`. On a live market the latest point equals the book mid (not the last trade) and updates hourly with or without trades.
+- **Past forecasts:** `single-runs-api.open-meteo.com/v1/forecast?run=...` returns one specific model run. `ecmwf_ifs025` starts 2026-04-02. Retention is unknown, so download and cache forecasts before building the rest.
 - **Do not use** Open-Meteo's historical-forecast or past ensemble data (stitched from later runs), or `previous_day1` for a daily high (late hours can postdate the entry time).
-- Resolution source differs between months (METAR URL vs weather.gov page). The station code is in the URL.
+- **Station:** read it per event from `resolutionSource` or the description. Denver, Paris and Taipei changed station. Skip events with none (all of Hong Kong).
 
 ## The rule (fixed before any results)
 
 - **Entry time:** 18:00 city-local on the day before the target day.
 - **Forecast:** the latest ECMWF run started at least 8 hours before entry. Daily high = max of its hourly temperatures over the local target day.
-- **Probability:** forecast high plus the spread of past errors (actual bucket minus forecast) for that city, using only days resolved before entry. Needs at least 30 past days.
-- **Price:** last hourly point at or before entry. Skip the bucket if it is older than 3 hours.
-- **Cost:** price + 2c (half of the 4c spread seen in the scan) + the market's taker fee.
+- **Probability:** the true high is modelled as normal around forecast high + bias. Bias and spread are fitted per city by maximum likelihood on which bucket won, using only days resolved before entry. Needs at least 30 past days. No separate weather observations.
+- **Price:** last hourly point (a mid) at or before entry. Skip the whole city-day if the bucket mids do not sum to 0.90-1.10, since that means quotes are missing or stale. Never filter on volume (the API gives lifetime volume, which is hindsight).
+- **Cost:** mid + 2c (half of the 4c spread seen in the scan) + taker fee at rate 0.01.
 - **Pick:** at most one Yes bucket per city-day, the one with the largest probability minus cost, only if that is at least 3c and the price is 5-95c.
 - **Stake:** $2.
 
@@ -87,7 +87,7 @@ uv run pmscan score             # fills in results for resolved paper picks
 
 ## Limits of the result
 
-- About 100 days, one autumn. Another season may differ.
+- About eight months, April to December 2026. No winter test, and early markets may have been less competitive than today's, so also report results by month.
 - Past prices are not buy prices, and past depth is unknown. Only the live check tests that.
 - 2026-12-07 or later is the only data nobody could have looked at.
 
