@@ -59,7 +59,8 @@ async def check(cfg: dict, http: Http, now: datetime) -> tuple[list[dict], Count
             continue
         past = [
             p for p in assembled
-            if p.cd.series == cd.series and p.station.code == st.code and p.cd.resolved_at < now
+            if p.cd.series == cd.series and p.station.code == st.code
+            and p.cd.resolved_at is not None and p.cd.resolved_at < now
         ]
         if len(past) < MIN_PAST_DAYS:
             skips["warm-up"] += 1

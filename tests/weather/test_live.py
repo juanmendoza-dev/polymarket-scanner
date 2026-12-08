@@ -198,3 +198,19 @@ async def test_score_without_paper_log(tmp_path):
     transport, _ = score_api()
     async with Http(CFG, transport=transport) as http:
         assert await live.score(http, tmp_path / "paper.csv", datetime(2026, 12, 9, tzinfo=UTC)) == 0
+
+
+@pytest.mark.anyio
+async def test_check_ignores_history_without_resolution_time(tmp_path):
+    cache = tmp_path / "cache"
+    closed_history(cache)
+    path = cache / "events" / "closed" / "chicago-daily-weather.json"
+    events = json.loads(path.read_text(encoding="utf-8"))
+    events[0].pop("closedTime")
+    for m in events[0]["markets"]:
+        m.pop("closedTime")
+    write_json_atomic(path, events)
+    transport, _ = live_api()
+    async with Http(CFG, transport=transport) as http:
+        picks, _ = await live.check(weather_cfg(tmp_path), http, NOW_COMPARABLE)
+    assert picks[0]["n_past"] == 34
