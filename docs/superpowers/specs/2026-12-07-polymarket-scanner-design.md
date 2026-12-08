@@ -389,13 +389,20 @@ Handle only what actually happens:
    - UTF-8 is the default on macOS, so the cp1252 crash won't happen there. Keep `encoding="utf-8"` explicit anyway.
    - For scheduled snapshots later, use `launchd` or `cron`.
 
-## 17. Left to the builder
+## 17. Left to the builder — results from the first full run (2026-12-08T0000Z)
 
-- Whether `/events/keyset` lists faster than `/markets/keyset`. Benchmark it, then pick.
-- The exact `/books` batch size that works.
-- The final tag→category table after the first real run.
-- Whether `exponent` in `feeSchedule` enters the formula as assumed. Check one market against the Polymarket UI fee display.
-- Whether the async concurrency of 8 is too conservative.
+- **Tags:** listed markets' `events[0]` carries **no tags**. `/markets/keyset?include_tag=true` puts `tags[]` on every market — the scanner uses that.
+- **Books are mirrored:** a No token's book is the Yes book flipped (No ask = 1 − Yes bid). Fetching both is redundant but harmless.
+- `/events/keyset` benchmark: skipped. `/markets/keyset` listed 118,699 markets; the whole scan took ~10 min, inside the estimate.
+- `/books` batch size 100 worked for all ~106k tokens, 0 skipped. Concurrency 8 / rate caps were fine.
+- Tag→category table: tuned once (college-football tags). Only ~100 markets land in `other`.
+- **Fee exponent:** 1 of 118,699 markets had `exponent = 2` (`xrp-updown-5m-*`, rate 0.25). Still **unverified against the Polymarket UI** — check one before trusting fee numbers on those markets.
+- Tuning added after the first run (config defaults updated):
+  - `prefilter.min_liquidity` 200 → **1000**: 200 let 53k markets through, mostly dead props with resting orders. 1000 → ~33k, keeps ~93% of fits.
+  - `fit.min_mid = 0.05`, `fit.max_mid = 0.95`: longshots at ~1c showed tiny cent spreads and huge fillable $, and were ~20% of all fits.
+  - `report.shortlist_exclude_categories = ["crypto-shortterm"]`: 5-min/hourly up-or-down series filled the whole top 10; speed edges are off the table (§1). They stay in `categories.csv` / `series.csv`.
+  - Score recurrences extended: `5m: 2016, 15m: 672, 4h: 42, annual: 1/52` events/week.
+- **First read on weather (single snapshot):** mid-priced daily-temp buckets have ~4c median spread and ~$45 median fillable within 2c — fine at $20, borderline at $50. Best weather series ranked 24th of 865. Sports leagues (soccer, NHL, NFL) and crypto price-target series lead the shortlist.
 
 ## 18. Roadmap — what comes after the scanner (not in scope here)
 
