@@ -44,5 +44,5 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: {run_dir} has no raw/meta.json, not a scan run dir")
         return 1
     df, meta, books = pipeline.build(run_dir, cfg)
-    print(f"summary: {write_report(run_dir, df, meta, books)}")
+    print(f"summary: {write_report(run_dir, df, meta, books, cfg['report']['shortlist_exclude_categories'])}")
     return 0

@@ -5,13 +5,16 @@ from pathlib import Path
 
 import pandas as pd
 
-EVENTS_PER_WEEK = {"hourly": 168, "daily": 7, "weekly": 1, "monthly": 0.25}
+EVENTS_PER_WEEK = {
+    "5m": 2016, "15m": 672, "hourly": 168, "4h": 42, "daily": 7, "weekly": 1, "monthly": 0.25, "annual": 1 / 52,
+}
 
 SCORE_FORMULA = (
     "score = n_fits_bankroll_per_week × (1 if reference_source != \"none\" else 0) "
     "× min(1, median_fillable_usd / 100) / max(1, median_spread_cents)\n"
     "n_fits_bankroll_per_week = (n_fits_bankroll / n_open_events) × events_per_week "
-    "{hourly: 168, daily: 7, weekly: 1, monthly: 0.25}; other recurrence → n_fits_bankroll"
+    "{5m: 2016, 15m: 672, hourly: 168, 4h: 42, daily: 7, weekly: 1, monthly: 0.25, annual: 1/52}; "
+    "other recurrence → n_fits_bankroll"
 )
 
 CAVEATS = (
@@ -140,7 +143,9 @@ def _example(g: pd.DataFrame) -> pd.Series:
     return pool.sort_values("spread_cents", na_position="last").iloc[0]
 
 
-def write_report(run_dir: Path, df: pd.DataFrame, meta: dict, books: dict[str, dict]) -> Path:
+def write_report(
+    run_dir: Path, df: pd.DataFrame, meta: dict, books: dict[str, dict], exclude: list[str] = ()
+) -> Path:
     run_dir = Path(run_dir)
     cats = category_table(df)
     series = series_table(df)
@@ -180,7 +185,9 @@ def write_report(run_dir: Path, df: pd.DataFrame, meta: dict, books: dict[str, d
         "```",
         "",
     ]
-    top = series.head(10)
+    if exclude:
+        out += [f"_excluded from shortlist: {', '.join(exclude)} (still in the category table and series.csv)_", ""]
+    top = series[~series["category"].isin(exclude)].head(10) if len(series) else series
     if top.empty:
         out.append("_No series had a prefiltered market._")
     for i, r in enumerate(top.itertuples(), 1):

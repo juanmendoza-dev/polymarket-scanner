@@ -122,7 +122,7 @@ async def scan(
     write_json(raw / "meta.json", meta)
 
     df, meta, books = build(run_dir, cfg)
-    write_report(run_dir, df, meta, books)
+    write_report(run_dir, df, meta, books, cfg["report"]["shortlist_exclude_categories"])
     print(
         f"listed {meta['n_listed']:,} → orderbook {meta['n_orderbook']:,} → prefiltered {meta['n_prefiltered']:,}"
         f" → books {meta['n_books']:,} → fits bankroll {meta['n_fits']:,}"

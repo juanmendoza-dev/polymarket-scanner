@@ -69,6 +69,24 @@ def test_score_unknown_recurrence():
     assert series_score(3, 3, None, "x", 200, 1.0) == pytest.approx(3.0)
 
 
+@pytest.mark.parametrize("recurrence, per_week", [("5m", 2016), ("15m", 672), ("4h", 42), ("annual", 1 / 52)])
+def test_score_short_and_long_recurrences(recurrence, per_week):
+    assert series_score(1, 1, recurrence, "x", 100, 1.0) == pytest.approx(per_week)
+
+
+def test_shortlist_excludes_configured_categories(tmp_path):
+    meta = {"run_id": "r", "duration_s": 1}
+    crypto = mk(market_id="9", series_slug="btc-5m", series_recurrence="5m", category="crypto-shortterm",
+                reference_source="exchange spot/options prices", fits_bankroll=True)
+    df = pd.concat([sample_df(), pd.DataFrame([crypto])], ignore_index=True)
+    text = write_report(tmp_path, df, meta, {}, exclude=["crypto-shortterm"]).read_text(encoding="utf-8")
+    shortlist = text.split("## Shortlist")[1].split("## Caveats")[0]
+    assert "btc-5m" not in shortlist
+    assert "chicago-daily-weather" in shortlist
+    assert "excluded from shortlist: crypto-shortterm" in shortlist
+    assert "btc-5m" in (tmp_path / "series.csv").read_text(encoding="utf-8")
+
+
 def test_score_missing_medians():
     assert series_score(3, 1, "daily", "x", None, 2.0) == 0
 
