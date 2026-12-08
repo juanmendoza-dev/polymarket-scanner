@@ -47,7 +47,43 @@ Tune thresholds in `config.toml`, then `pmscan report` the same run dir to re-ra
 
 Cost columns per market: `spread_cents`, `taker_fee_at_mid_per_share`, `entry_cost_cents` (half spread + one fee; the edge a hold-to-resolution strategy must beat) and `round_trip_cost_cents` (spread + two fees; for strategies that exit early).
 
+## Weather edge test
+
+Do free public forecasts (ECMWF via Open-Meteo) beat Polymarket's daily highest-temperature prices? One rule, fixed before any results, tested on past markets and then on live books. Read-only, same as the scanner.
+
+```
+uv run pmscan backtest      # download (cached), run the rule, write data/backtest/summary.md
+uv run pmscan check         # tomorrow's markets vs live order books; appends picks to data/paper.csv
+uv run pmscan score         # fills in won/lost and profit for resolved paper picks
+```
+
+**The rule** (in `src/pmscan/weather/rule.py`, don't tune it after seeing results): at 18:00 city-local the day before, take the latest ECMWF run that started 8+ hours earlier and its forecast daily high. Model the true high as normal(forecast + bias, sigma), with bias and sigma fitted per city and station on past days that had already resolved. Price = the last hourly mid at or before 18:00. Cost = mid + 2c + taker fee. Bet $2 on the one bucket where probability minus cost is largest, if that's at least 3c and the price is 5-95c.
+
+**First download.** About 12,000 forecast calls. Open-Meteo's free tier allows 10,000 a day (and 5,000 an hour), so the first download takes two days. Everything goes into `data/cache/`, one file per request, so stopping and rerunning resumes where it stopped and later runs are offline.
+
+```
+uv run pmscan backtest --download-only --max-forecast-calls 9700   # day 1, leaves room for check
+uv run pmscan backtest                                              # day 2: finishes the download, then runs
+```
+
+If the daily limit is hit, the command says so and exits with code 3. Rerun after it resets. `--refresh-events` re-lists closed markets to add new days.
+
+**Reading `data/backtest/summary.md`.** The verdict comes first, using the table from the spec:
+
+| Result | Meaning |
+|---|---|
+| 95% range above zero, also positive at 4c | Promising. Paper trade it with `check`. |
+| Profit positive, range includes zero | Unclear. Paper trade only, no money. |
+| Profit zero or negative | Dead. Don't tune it and rerun. |
+
+Then: how many city-days survived each step, the numbers by month and by city, and the limits. `bets.csv`, `bets_4c.csv` and `buckets.csv` hold the details.
+
+**`check`** only looks at markets for tomorrow (city-local). A pick logged within an hour of 18:00 local is marked `comparable` with the backtest; any other time it's logged but flagged. Each market gets at most one comparable and one non-comparable pick, and `score` only ever fills in `result`, `profit` and `scored_at`. `check` fits on the cached history, so run `backtest --refresh-events` now and then to keep it current.
+
+**Limits.** Past prices are hourly mids, not prices you could buy at, and past depth is unknown. History is April to December 2026, with no winter. A backtest profit is not money that would have been made. Open-Meteo's free tier is for non-commercial use, so recheck its terms before trading on it.
+
 ## Docs
 
 - Spec: `docs/superpowers/specs/2026-12-07-polymarket-scanner-design.md`. Verified API facts, metric definitions, first-run findings (§17) and the roadmap (§18).
 - Plan: `docs/superpowers/plans/2026-12-07-polymarket-scanner.md`
+- Weather edge test: spec `docs/superpowers/specs/2026-12-07-weather-edge-test-design.md`, plan `docs/superpowers/plans/2026-12-07-weather-edge-test.md`
