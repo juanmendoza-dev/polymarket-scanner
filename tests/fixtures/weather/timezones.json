@@ -1,0 +1,21 @@
+[
+ {
+  "latitude": 51.507725,
+  "longitude": 0.042434692,
+  "generationtime_ms": 0.0015497207641601562,
+  "utc_offset_seconds": 0,
+  "timezone": "Europe/London",
+  "timezone_abbreviation": "GMT",
+  "elevation": 4.0
+ },
+ {
+  "latitude": 41.955753,
+  "longitude": -87.93004,
+  "generationtime_ms": 0.00035762786865234375,
+  "utc_offset_seconds": -21600,
+  "timezone": "America/Chicago",
+  "timezone_abbreviation": "GMT-6",
+  "elevation": 201.0,
+  "location_id": 1
+ }
+]

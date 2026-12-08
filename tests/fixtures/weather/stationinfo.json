@@ -1,0 +1,38 @@
+[
+ {
+  "id": "EGLC",
+  "icaoId": "EGLC",
+  "iataId": "LCY",
+  "faaId": null,
+  "wmoId": null,
+  "site": "London City Arpt",
+  "lat": 51.505,
+  "lon": 0.055,
+  "elev": 10,
+  "state": "EN",
+  "country": "GB",
+  "priority": 6,
+  "siteType": [
+   "METAR",
+   "TAF"
+  ]
+ },
+ {
+  "id": "KORD",
+  "icaoId": "KORD",
+  "iataId": "ORD",
+  "faaId": "ORD",
+  "wmoId": "72530",
+  "site": "Chicago/O'Hare Intl",
+  "lat": 41.96017,
+  "lon": -87.93161,
+  "elev": 202,
+  "state": "IL",
+  "country": "US",
+  "priority": 0,
+  "siteType": [
+   "METAR",
+   "TAF"
+  ]
+ }
+]
