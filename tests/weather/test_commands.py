@@ -1,4 +1,4 @@
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 
 import httpx
 import pytest
@@ -26,6 +26,14 @@ def weather_cfg(tmp_path):
     }
 
 
+def run_reply(run: str) -> dict:
+    """The recorded single-run reply, re-timed to start at the requested run."""
+    body = load_fixture("weather/single_run.json")
+    start = datetime.fromisoformat(run)
+    body["hourly"]["time"] = [(start + timedelta(hours=h)).strftime("%Y-%m-%dT%H:%M") for h in range(96)]
+    return body
+
+
 def offline_api():
     """Gamma, station lookup and Open-Meteo, served from fixtures."""
     events = {"chicago-daily-weather": [CHICAGO], "london-daily-weather": [LONDON]}
@@ -41,7 +49,7 @@ def offline_api():
         if host == "api.open-meteo.com":
             return httpx.Response(200, json=load_fixture("weather/timezones.json"))
         if host == "single-runs-api.open-meteo.com":
-            return httpx.Response(200, json=load_fixture("weather/single_run.json"))
+            return httpx.Response(200, json=run_reply(p["run"]))
         if host == "clob.polymarket.com" and req.url.path == "/batch-prices-history":
             return httpx.Response(200, json=load_fixture("weather/prices_london.json"))
         return httpx.Response(404)
@@ -73,3 +81,19 @@ async def test_zero_forecast_budget_still_gets_prices(tmp_path):
         await commands.download(weather_cfg(tmp_path), http, NOW, refresh_events=False, max_forecast_calls=0)
     assert not any(c.url.host == "single-runs-api.open-meteo.com" for c in calls)
     assert (tmp_path / "cache" / "prices" / "london-daily-weather" / "2026-04-20.json").exists()
+
+
+@pytest.mark.anyio
+async def test_backtest_writes_summary_and_reruns_offline(tmp_path):
+    cfg = weather_cfg(tmp_path)
+    transport, calls = offline_api()
+    async with Http(CFG, transport=transport) as http:
+        path, v = await commands.backtest(cfg, http, NOW, refresh_events=False, max_forecast_calls=None)
+        assert path == tmp_path / "backtest" / "summary.md"
+        assert v == "Dead"  # two city-days, both still in warm-up, so no bets
+        text = path.read_text(encoding="utf-8")
+        assert "| warm-up | 2 |" in text
+        assert "| city-days | 2 |" in text
+        n = len(calls)
+        await commands.backtest(cfg, http, NOW, refresh_events=False, max_forecast_calls=None)
+    assert len(calls) == n  # everything came from the cache

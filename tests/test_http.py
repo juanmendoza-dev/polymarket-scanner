@@ -130,3 +130,10 @@ def test_openmeteo_host_is_rate_limited():
     assert http.buckets["single-runs-api.open-meteo.com"] is http.buckets["api.open-meteo.com"]
     assert http.buckets["single-runs-api.open-meteo.com"].interval == pytest.approx(1 / 1.3)
     assert "aviationweather.gov" in http.buckets
+
+
+@pytest.mark.anyio
+async def test_tests_cannot_reach_the_network():
+    async with Http(CFG) as http:
+        with pytest.raises(RuntimeError, match="network"):
+            await http.get_json(GAMMA + "/markets")

@@ -8,6 +8,16 @@ import pytest
 FIXTURES = Path(__file__).parent / "fixtures"
 
 
+@pytest.fixture(autouse=True)
+def no_network(monkeypatch):
+    """Tests run on recorded fixtures only; any real HTTP request fails loudly."""
+
+    async def blocked(self, request):
+        raise RuntimeError(f"test tried to reach the network: {request.url}")
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", blocked)
+
+
 @pytest.fixture
 def anyio_backend():
     return "asyncio"

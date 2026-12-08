@@ -42,7 +42,7 @@ def test_backtest_download_only_passes_flags(monkeypatch, capsys):
 
     async def fake_download(cfg, http, now, refresh_events, max_forecast_calls):
         seen.update(refresh=refresh_events, max_calls=max_forecast_calls, series=len(cfg["weather"]["series"]))
-        return {"city_days": 1, "forecast_jobs": 1, "forecasts": {"fetched": 1, "stopped_at_budget": False}}
+        return {"city_days": 1, "forecast_jobs": 1, "prices": {}, "forecasts": {"fetched": 1, "stopped_at_budget": False}}
 
     monkeypatch.setattr(commands, "download", fake_download)
     assert cli.main(["backtest", "--download-only", "--max-forecast-calls", "50", "--refresh-events"]) == 0
@@ -59,3 +59,15 @@ def test_backtest_quota_is_a_clean_stop(monkeypatch, capsys):
     monkeypatch.setattr(commands, "download", quota)
     assert cli.main(["backtest", "--download-only"]) == 3
     assert "rerun" in capsys.readouterr().out
+
+
+def test_backtest_prints_verdict(monkeypatch, capsys, tmp_path):
+    from pmscan.weather import commands
+
+    async def fake_backtest(cfg, http, now, refresh_events, max_forecast_calls):
+        return tmp_path / "summary.md", "Unclear"
+
+    monkeypatch.setattr(commands, "backtest", fake_backtest)
+    assert cli.main(["backtest"]) == 0
+    out = capsys.readouterr().out
+    assert "verdict: Unclear" in out and "summary.md" in out

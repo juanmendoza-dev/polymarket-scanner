@@ -13,23 +13,27 @@ from pmscan.weather.forecasts import QuotaExhausted
 
 
 async def _backtest(cfg: dict, args) -> int:
+    now = datetime.now(timezone.utc)
     async with Http(cfg["http"]) as http:
         try:
-            got = await commands.download(
-                cfg, http, datetime.now(timezone.utc), args.refresh_events, args.max_forecast_calls
-            )
+            if args.download_only:
+                got = await commands.download(cfg, http, now, args.refresh_events, args.max_forecast_calls)
+            else:
+                path, verdict = await commands.backtest(cfg, http, now, args.refresh_events, args.max_forecast_calls)
         except QuotaExhausted as e:
-            print(f"stopped: Open-Meteo's daily limit is used up ({e}).")
+            print(f"stopped: {e}")
             print("Everything downloaded so far is cached. rerun after the limit resets and it resumes.")
             return 3
-    fc = got["forecasts"]
-    print(f"forecasts: {fc}")
-    if fc.get("stopped_at_budget"):
-        print("stopped at --max-forecast-calls; rerun to continue")
     if args.download_only:
+        fc = got["forecasts"]
+        print(f"prices: {got['prices']}")
+        print(f"forecasts: {fc}")
+        if fc.get("stopped_at_budget"):
+            print("stopped at --max-forecast-calls; rerun to continue")
         return 0
-    print("error: the backtest step isn't built yet, use --download-only")
-    return 1
+    print(f"verdict: {verdict}")
+    print(f"summary: {path}")
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
