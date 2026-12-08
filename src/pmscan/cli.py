@@ -33,6 +33,9 @@ def main(argv: list[str] | None = None) -> int:
         except ClobForbidden as e:
             print(f"error: {e}")
             return 2
+        except FileExistsError as e:
+            print(f"error: run dir {e.filename or e} already exists (run ids are per minute); wait a minute and rerun")
+            return 1
         print(f"summary: {run_dir / 'summary.md'}")
         return 0
 

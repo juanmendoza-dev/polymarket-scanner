@@ -20,6 +20,15 @@ def test_report_missing_run_dir(tmp_path, capsys):
     assert "no raw/meta.json" in capsys.readouterr().out
 
 
+def test_scan_existing_run_dir_is_a_clean_error(tmp_path, capsys, monkeypatch):
+    async def exists(*args, **kwargs):
+        raise FileExistsError("data/2026-12-07T2359Z/raw")
+
+    monkeypatch.setattr(pipeline, "scan", exists)
+    assert cli.main(["scan", "--out", str(tmp_path)]) == 1
+    assert "already exists" in capsys.readouterr().out
+
+
 def test_help_exits_zero():
     with pytest.raises(SystemExit) as exc:
         cli.main(["--help"])
