@@ -1,6 +1,7 @@
 """`pmscan check` and `pmscan score`: the frozen rule against live order books, logged as paper picks."""
 
 import csv
+import os
 from collections import Counter
 from datetime import date, datetime, timedelta
 from decimal import Decimal
@@ -8,13 +9,13 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from pmscan.clob import fetch_books
-from pmscan.http import Http
+from pmscan.http import GAMMA, Http
 from pmscan.metrics import best_ask, best_bid, fillable_usd, levels, taker_fee_per_share
 from pmscan.weather.backtest import assemble, fit_days
-from pmscan.weather.events import clean, download_events
+from pmscan.weather.events import CityDay, Skip, clean, download_events, parse_event
 from pmscan.weather.forecasts import daily_high, ensure_with_waits, entry_time
 from pmscan.weather.model import bucket_probs
-from pmscan.weather.rule import FEE_RATE, MIN_PAST_DAYS, STAKE, choose, cost_per_share, sum_ok
+from pmscan.weather.rule import FEE_RATE, MIN_PAST_DAYS, STAKE, choose, cost_per_share, settle, sum_ok
 from pmscan.weather.stations import load_stations
 
 COLUMNS = [
@@ -137,3 +138,40 @@ def append_picks(path: Path, picks: list[dict]) -> int:
             w.writeheader()
         w.writerows(fresh)
     return len(fresh)
+
+
+async def score(http: Http, path: Path, now: datetime) -> int:
+    """Fill result/profit/scored_at for picks whose market has resolved. Other columns are never changed."""
+    if not path.exists():
+        return 0
+    with open(path, encoding="utf-8-sig", newline="") as f:
+        rows = list(csv.DictReader(f))
+    outcomes: dict[str, CityDay | None] = {}
+    updated = 0
+    for row in rows:
+        if row["result"]:
+            continue
+        slug = row["slug"]
+        if slug not in outcomes:
+            found = await http.get_json(GAMMA + "/events", params={"slug": slug})
+            event = found[0] if found else None
+            try:
+                outcomes[slug] = parse_event(event, closed=True) if event and event.get("closed") else None
+            except Skip:  # closed but not settled yet
+                outcomes[slug] = None
+        cd = outcomes[slug]
+        if cd is None:
+            continue
+        won = next(b.won for b in cd.buckets if b.label == row["bucket"])
+        row["result"] = "won" if won else "lost"
+        row["profit"] = round(settle(float(row["cost"]), won, float(row["stake"])), 4)
+        row["scored_at"] = now.isoformat(timespec="seconds")
+        updated += 1
+    if updated:
+        tmp = path.with_name(path.name + ".tmp")
+        with open(tmp, "w", encoding="utf-8-sig", newline="") as f:
+            w = csv.DictWriter(f, fieldnames=COLUMNS)
+            w.writeheader()
+            w.writerows(rows)
+        os.replace(tmp, path)
+    return updated

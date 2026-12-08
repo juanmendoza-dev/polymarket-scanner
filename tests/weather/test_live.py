@@ -145,3 +145,56 @@ def test_append_picks_never_duplicates_or_rewrites(tmp_path):
         rows = list(csv.DictReader(f))
     assert [r["slug"] for r in rows] == ["e1", "e1", "e2"]
     assert rows[0]["bucket"] == "46-47°F"
+
+
+def _rows(path):
+    with open(path, encoding="utf-8-sig", newline="") as f:
+        return list(csv.DictReader(f))
+
+
+def score_api():
+    by_slug = {CHICAGO["slug"]: CHICAGO, OPEN_EVENT["slug"]: OPEN_EVENT}
+    calls = []
+
+    def handler(req):
+        calls.append(req)
+        assert req.url.path == "/events"
+        e = by_slug.get(req.url.params["slug"])
+        return httpx.Response(200, json=[e] if e else [])
+
+    return httpx.MockTransport(handler), calls
+
+
+@pytest.mark.anyio
+async def test_score_fills_results_and_keeps_picks(tmp_path):
+    path = tmp_path / "paper.csv"
+    resolved = _pick(slug=CHICAGO["slug"], bucket="52-53°F") | {"cost": 0.4, "stake": 2.0}
+    lost = _pick(slug=CHICAGO["slug"], comparable=False, bucket="50-51°F") | {"cost": 0.25, "stake": 2.0}
+    still_open = _pick(slug=OPEN_EVENT["slug"]) | {"cost": 0.3, "stake": 2.0}
+    live.append_picks(path, [resolved, lost, still_open])
+    before = _rows(path)
+
+    transport, calls = score_api()
+    now = datetime(2026, 12, 9, 12, tzinfo=UTC)
+    async with Http(CFG, transport=transport) as http:
+        assert await live.score(http, path, now) == 2
+        n = len(calls)
+        assert await live.score(http, path, now) == 0
+    assert len(calls) == n + 1  # only the still-open event is asked about again
+
+    after = _rows(path)
+    results = {"result", "profit", "scored_at"}
+    for b, a in zip(before, after):
+        assert {k: v for k, v in a.items() if k not in results} == {k: v for k, v in b.items() if k not in results}
+    assert (after[0]["result"], float(after[0]["profit"])) == ("won", pytest.approx(3.0))
+    assert (after[1]["result"], float(after[1]["profit"])) == ("lost", pytest.approx(-2.0))
+    assert after[0]["scored_at"] == now.isoformat(timespec="seconds")
+    assert after[2]["result"] == "" and after[2]["profit"] == ""
+    assert path.read_bytes().startswith(b"\xef\xbb\xbf")
+
+
+@pytest.mark.anyio
+async def test_score_without_paper_log(tmp_path):
+    transport, _ = score_api()
+    async with Http(CFG, transport=transport) as http:
+        assert await live.score(http, tmp_path / "paper.csv", datetime(2026, 12, 9, tzinfo=UTC)) == 0

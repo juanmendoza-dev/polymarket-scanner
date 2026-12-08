@@ -96,3 +96,18 @@ def test_check_logs_picks(monkeypatch, capsys):
     out = capsys.readouterr().out
     assert "46-47°F" in out and "warm-up: 2" in out and "1 new" in out
     assert str(logged["path"]).replace("\\", "/").endswith("data/paper.csv")
+
+
+def test_score_command(monkeypatch, capsys):
+    from pmscan.weather import live
+
+    seen = {}
+
+    async def fake_score(http, path, now):
+        seen["path"] = path
+        return 3
+
+    monkeypatch.setattr(live, "score", fake_score)
+    assert cli.main(["score"]) == 0
+    assert "3 picks scored" in capsys.readouterr().out
+    assert str(seen["path"]).replace("\\", "/").endswith("data/paper.csv")

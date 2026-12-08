@@ -56,6 +56,14 @@ async def _check(cfg: dict) -> int:
     return 0
 
 
+async def _score(cfg: dict) -> int:
+    path = Path(cfg["weather"]["paper_csv"])
+    async with Http(cfg["http"]) as http:
+        n = await live.score(http, path, datetime.now(timezone.utc))
+    print(f"{n} picks scored in {path}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     sys.stdout.reconfigure(encoding="utf-8")  # Windows consoles default to cp1252; °F would crash
 
@@ -80,6 +88,9 @@ def main(argv: list[str] | None = None) -> int:
     chk = sub.add_parser("check", help="weather: tomorrow's markets vs live books, log paper picks")
     chk.add_argument("--config", default="config.toml")
 
+    scr = sub.add_parser("score", help="weather: fill in results for resolved paper picks")
+    scr.add_argument("--config", default="config.toml")
+
     args = parser.parse_args(argv)
     cfg = load_config(args.config)
 
@@ -87,6 +98,8 @@ def main(argv: list[str] | None = None) -> int:
         return asyncio.run(_backtest(cfg, args))
     if args.command == "check":
         return asyncio.run(_check(cfg))
+    if args.command == "score":
+        return asyncio.run(_score(cfg))
 
     if args.command == "scan":
         try:
