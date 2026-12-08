@@ -28,12 +28,14 @@ SLIPPAGE_CENTS = Decimal(2)
 
 
 def _book_side(book: dict | None) -> tuple[float | None, float | None, float | None]:
-    """(mid, best ask, $ fillable within 2c of the ask) from one Yes book."""
+    """(mid, best ask, $ fillable within 2c of the ask) from one Yes book.
+
+    No bids counts as a bid of 0, like Polymarket's own midpoint and price history (checked 2026-12-08)."""
     if not book:
         return None, None, None
     bids, asks = levels(book.get("bids")), levels(book.get("asks"))
-    bb, ba = best_bid(bids), best_ask(asks)
-    if bb is None or ba is None:
+    bb, ba = best_bid(bids) or Decimal(0), best_ask(asks)
+    if ba is None:
         return None, None, None
     return float((bb + ba) / 2), float(ba), float(fillable_usd(asks, SLIPPAGE_CENTS))
 

@@ -11,6 +11,7 @@ from conftest import load_fixture
 from pmscan.http import Http
 from pmscan.rawio import write_json_atomic
 from pmscan.weather import live
+from pmscan.weather.events import parse_event
 from pmscan.weather.forecasts import candidate_runs, entry_time, run_path
 from test_commands import tz_reply, weather_cfg
 from test_http import CFG
@@ -55,8 +56,10 @@ def book(token, bid, ask, ask_size=500):
             "asks": [{"price": str(ask), "size": str(ask_size)}], "timestamp": "1"}
 
 
-def live_api(ask=0.10):
+def live_api(ask=0.10, tail_ask=None):
     calls = []
+    buckets = parse_event(OPEN_EVENT, closed=False).buckets
+    tails = {buckets[0].yes_token, buckets[-1].yes_token} if tail_ask is not None else set()
 
     def handler(req):
         calls.append(req)
@@ -74,16 +77,23 @@ def live_api(ask=0.10):
             return httpx.Response(200, json={"hourly": fc})
         if host == "clob.polymarket.com" and req.url.path == "/books":
             ids = [t["token_id"] for t in json.loads(req.content)]
-            return httpx.Response(200, json=[book(t, round(ask - 0.02, 3), ask) for t in ids])
+            return httpx.Response(
+                200,
+                json=[
+                    {"asset_id": t, "bids": [], "asks": [{"price": str(tail_ask), "size": "1000"}], "timestamp": "1"}
+                    if t in tails else book(t, round(ask - 0.02, 3), ask)
+                    for t in ids
+                ],
+            )
         return httpx.Response(404)
 
     return httpx.MockTransport(handler), calls
 
 
-async def run_check(tmp_path, now, ask=0.10):
+async def run_check(tmp_path, now, ask=0.10, tail_ask=None):
     cfg = weather_cfg(tmp_path)
     closed_history(tmp_path / "cache")
-    transport, _ = live_api(ask)
+    transport, _ = live_api(ask, tail_ask)
     async with Http(CFG, transport=transport) as http:
         return await live.check(cfg, http, now)
 
@@ -127,6 +137,14 @@ async def test_check_no_edge_no_pick(tmp_path):
     picks, skips = await run_check(tmp_path, NOW_COMPARABLE, ask=0.95)  # mids sum way over 1.10
     assert picks == []
     assert skips["price sum off"] == 1
+
+
+@pytest.mark.anyio
+async def test_check_reads_a_missing_bid_as_zero(tmp_path):
+    """Tail buckets often have only a 0.1c ask. Polymarket's mid (and so the backtest's price) is then ask / 2."""
+    picks, skips = await run_check(tmp_path, NOW_COMPARABLE, ask=0.12, tail_ask=0.001)
+    assert skips["no two-sided book"] == 0
+    assert [p["bucket"] for p in picks] == ["46-47°F"]
 
 
 def _pick(slug="e1", comparable=True, bucket="46-47°F"):
