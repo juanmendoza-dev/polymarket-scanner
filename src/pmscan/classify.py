@@ -38,7 +38,7 @@ RULES: list[tuple[str, Callable[[MarketRow], bool]]] = [
     ("weather-daily-temp", _daily_temp),
     ("weather-other", _has("weather", "climate")),
     ("sports-soccer", _has("soccer", "epl", "la-liga", "ucl", "mls", "serie-a", "bundesliga", "ligue-1", "uel")),
-    ("sports-other", _has("sports", "nba", "nfl", "mlb", "nhl", "tennis", "mma", "ufc", "esports", "golf", "cricket", "f1", "boxing", "ncaa")),
+    ("sports-other", _has("sports", "nba", "nfl", "mlb", "nhl", "tennis", "mma", "ufc", "esports", "golf", "cricket", "f1", "boxing", "ncaa", "cfb", "ncaaf", "ncaa-football", "football", "basketball", "hockey")),
     ("crypto-shortterm", _crypto_short),
     ("crypto", _has("crypto", "bitcoin", "ethereum", "solana")),
     ("economics", _has("economy", "fed", "cpi", "jobs", "inflation", "rates")),

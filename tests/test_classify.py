@@ -35,6 +35,11 @@ def test_soccer_before_sports():
     assert reference_source("sports-soccer") == reference_source("sports-other")
 
 
+def test_college_football_is_sports():
+    assert categorize(row(tags=["cfb", "ncaaf"])) == "sports-other"
+    assert categorize(row(tags=["football"])) == "sports-other"
+
+
 def test_crypto_shortterm():
     r = row(tags=["crypto"], question="Bitcoin Up or Down - December 7, 3:15PM-3:30PM ET")
     assert categorize(r) == "crypto-shortterm"
