@@ -12,7 +12,8 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from pmscan.weather.events import CityDay
-from pmscan.weather.forecasts import candidate_runs, daily_high, entry_time, forecast_status, load_forecast
+from pmscan.weather.engines import EcmwfOpenMeteo, Engine, engine_high
+from pmscan.weather.forecasts import candidate_runs, entry_time
 from pmscan.weather.model import bucket_probs, fit, fit_info, to_c
 from pmscan.weather.prices import age_minutes, load_price_points
 from pmscan.weather.rule import MIN_PAST_DAYS, choose, cost_per_share, settle, sum_ok
@@ -31,6 +32,7 @@ class Day:
     high_c: float
     mids: list[float | None] | None
     price_ts: tuple[int | None, ...] | None = None  # when each mid was recorded (unix seconds)
+    engine: str = "ecmwf_ifs025"  # which forecast engine gave high_c
 
 
 @dataclass(frozen=True)
@@ -51,7 +53,10 @@ def _day_end(cd: CityDay, tz: str) -> datetime:
     return datetime.combine(cd.target + timedelta(days=1), time(0), tzinfo=ZoneInfo(tz)).astimezone(UTC)
 
 
-def assemble(city_days: list[CityDay], stations: dict[str, Station], cache_dir: Path) -> tuple[list[Day], Counter]:
+def assemble(city_days: list[CityDay], stations: dict[str, Station], cache_dir: Path,
+             engine: Engine | None = None) -> tuple[list[Day], Counter]:
+    """City-days with a forecast high from `engine` (default: the rule's ECMWF runs) and prices at entry."""
+    engine = engine or EcmwfOpenMeteo(cache_dir)
     days, skips = [], Counter()
     for cd in city_days:
         if not cd.station:
@@ -65,20 +70,19 @@ def assemble(city_days: list[CityDay], stations: dict[str, Station], cache_dir: 
         if cd.resolved_at is not None and cd.resolved_at <= entry:
             skips["closed at or before entry"] += 1
             continue
-        got = load_forecast(cache_dir, st.code, entry)
+        got = engine_high(engine, st, cd.target, entry)
         if got is None:
-            status = forecast_status(cache_dir, st.code, entry)
+            status = engine.status(st, entry)
             skips["forecast not downloaded" if status == "not downloaded" else "no run at source"] += 1
             continue
-        run, fc = got
-        high = daily_high(fc, cd.target, st.tz)
+        fc, high = got
         if high is None:
             skips["forecast incomplete"] += 1
             continue
         points = load_price_points(cache_dir, cd, entry)
         mids = None if points is None else [pt["p"] if pt else None for pt in points]
         ts = None if points is None else tuple(pt["t"] if pt else None for pt in points)
-        days.append(Day(cd, st, entry, run, high, mids, ts))
+        days.append(Day(cd, st, entry, fc.run, high, mids, ts, engine.name))
     return days, skips
 
 
@@ -157,6 +161,7 @@ def place_bets(scored: list[Scored], added: float) -> list[dict]:
                 "price_age_min": _age(d, i),
                 "max_price_age_min": _max_age(d),
                 "fit_ok": s.converged and not s.at_bound,
+                "engine": d.engine,
                 **tags(d),
             }
         )
