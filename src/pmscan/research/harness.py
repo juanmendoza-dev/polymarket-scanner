@@ -163,6 +163,7 @@ class Report:
     placebo_bets: int
     placebo_profit_per_bet: float | None
     placebo_informative: bool
+    unsettled: int  # committed orders whose market never resolved; not in n_bets
     curve: list[dict]
     break_even: float | None
     n_trials: int
@@ -192,7 +193,7 @@ class Report:
             "",
             "| | |",
             "|---|---|",
-            f"| bets | {self.n_bets} (${self.staked:,.0f} staked) |",
+            f"| bets | {self.n_bets} (${self.staked:,.0f} staked; {self.unsettled} orders never resolved, left out) |",
             f"| profit per bet | {usd(self.profit_per_bet)} |",
             f"| 95% range, whole dates resampled | {usd(self.range_dates[0])} to {usd(self.range_dates[1])} |",
             f"| 95% range, whole weeks resampled | {usd(self.range_weeks[0])} to {usd(self.range_weeks[1])} |",
@@ -244,6 +245,7 @@ def run(strategy: Strategy, data: Dataset, *, hypothesis: str, split: str, seale
         "bar_p_max": bar.p_max,
         "placebo_profit_per_bet": _per_bet(placebo_bets),
         "placebo_informative": reads > 0,
+        "unsettled": len(fills) - len(bets),
         "break_even": break_even(curve),
     }
     trial = registry.append(
@@ -255,6 +257,6 @@ def run(strategy: Strategy, data: Dataset, *, hypothesis: str, split: str, seale
         trial_id=trial["trial_id"], hypothesis=hypothesis, strategy=name, split=split, n_bets=len(bets),
         staked=sum(b["size"] for b in bets), profit=headline["profit"], profit_per_bet=per_bet,
         range_dates=r_dates, range_weeks=r_weeks, p_value=p, bar=bar, placebo_bets=len(placebo_bets),
-        placebo_profit_per_bet=headline["placebo_profit_per_bet"], placebo_informative=reads > 0, curve=curve,
+        placebo_profit_per_bet=headline["placebo_profit_per_bet"], placebo_informative=reads > 0, unsettled=headline["unsettled"], curve=curve,
         break_even=headline["break_even"], n_trials=n_trials, bets=bets,
     )

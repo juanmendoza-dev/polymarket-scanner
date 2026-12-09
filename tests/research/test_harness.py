@@ -271,3 +271,13 @@ def test_no_holdout_row_reaches_a_strategy(tmp_path, split):
         market = x[0] if isinstance(x, tuple) else x.market_id
         assert market not in hold_ids
     assert sealed.access_log() == []  # the harness never even asked for the holdout
+
+
+def test_orders_on_markets_that_never_resolve_are_counted(lab, edge_world):
+    void = {m.market_id for m in edge_world.markets if m.day == date(2026, 5, 1)}
+    world = Dataset(edge_world.markets, edge_world.quotes, edge_world.signals,
+                    [o for o in edge_world.outcomes if o.market_id not in void])
+    r = run(buy_every_yes, world, hypothesis="H0.synthetic", split="train", **lab)
+    assert r.unsettled == len(void) == 30
+    assert r.n_bets == 80 * 30 - 30
+    assert lab["registry"].trials()[0]["headline"]["unsettled"] == 30
