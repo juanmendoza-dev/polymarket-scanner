@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 
 from pmscan.clob import fetch_books
 from pmscan.http import GAMMA, Http
+from pmscan.rawio import append_jsonl
 from pmscan.metrics import best_ask, best_bid, fillable_usd, levels, taker_fee_per_share
 from pmscan.weather.backtest import assemble, fit_days
 from pmscan.weather.events import CityDay, Skip, clean, download_events, parse_event
@@ -24,6 +25,8 @@ COLUMNS = [
     "result", "profit", "scored_at",
 ]
 COMPARABLE_MINUTES = 60  # within this of 18:00 local the pick matches the backtest's entry time
+MODEL_META = "https://api.open-meteo.com/data/ecmwf_ifs025/static/meta.json"
+META_FIELDS = ("last_run_initialisation_time", "last_run_availability_time")
 SLIPPAGE_CENTS = Decimal(2)
 
 
@@ -40,9 +43,23 @@ def _book_side(book: dict | None) -> tuple[float | None, float | None, float | N
     return float((bb + ba) / 2), float(ba), float(fillable_usd(asks, SLIPPAGE_CENTS))
 
 
+async def log_run_availability(http: Http, cache: Path, now: datetime) -> None:
+    """One metadata request: when Open-Meteo's newest ECMWF run started and when it became available. Over many
+    checks this gives the real lag behind RUN_LEAD_HOURS = 8. Appends to checks/run_availability.jsonl and never
+    stops the check."""
+    try:
+        meta = await http.get_json(MODEL_META)
+        line = {"checked_at": now.isoformat(timespec="seconds"), **{k: meta[k] for k in META_FIELDS}}
+        append_jsonl(cache / "checks" / "run_availability.jsonl", line)
+    except Exception as e:  # noqa: BLE001 - this is bookkeeping, the check goes on whatever happened
+        print(f"warning: couldn't log ECMWF run availability ({type(e).__name__}: {e})")
+
+
 async def check(cfg: dict, http: Http, now: datetime) -> tuple[list[dict], Counter]:
-    """Tomorrow's open city-days vs live books. Returns (picks, skip counts); nothing is written here."""
+    """Tomorrow's open city-days vs live books. Returns (picks, skip counts). Writes only the run-availability
+    log; picks are logged by the caller."""
     cache, start = Path(cfg["weather"]["cache_dir"]), date.fromisoformat(cfg["weather"]["start_date"])
+    await log_run_availability(http, cache, now)
     series = cfg["weather"]["series"]
     history, _ = clean(await download_events(http, series, cache, closed=True, refresh=False), start, closed=True)
     upcoming, skips = clean(await download_events(http, series, cache, closed=False, refresh=False), start, closed=False)

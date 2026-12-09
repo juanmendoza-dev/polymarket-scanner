@@ -56,7 +56,11 @@ def book(token, bid, ask, ask_size=500):
             "asks": [{"price": str(ask), "size": str(ask_size)}], "timestamp": "1"}
 
 
-def live_api(ask=0.10, tail_ask=None):
+META = {"last_run_initialisation_time": 1796990400, "last_run_availability_time": 1797016320,
+        "temporal_resolution_seconds": 10800}
+
+
+def live_api(ask=0.10, tail_ask=None, meta_status=200):
     calls = []
     buckets = parse_event(OPEN_EVENT, closed=False).buckets
     tails = {buckets[0].yes_token, buckets[-1].yes_token} if tail_ask is not None else set()
@@ -70,6 +74,8 @@ def live_api(ask=0.10, tail_ask=None):
             return httpx.Response(200, json=[OPEN_EVENT] if p["series_slug"] == "chicago-daily-weather" else [])
         if host == "aviationweather.gov":
             return httpx.Response(200, json=load_fixture("weather/stationinfo.json"))
+        if host == "api.open-meteo.com" and req.url.path == "/data/ecmwf_ifs025/static/meta.json":
+            return httpx.Response(meta_status, json=META if meta_status == 200 else {"error": True})
         if host == "api.open-meteo.com":
             return tz_reply(req)
         if host == "single-runs-api.open-meteo.com":
@@ -90,10 +96,10 @@ def live_api(ask=0.10, tail_ask=None):
     return httpx.MockTransport(handler), calls
 
 
-async def run_check(tmp_path, now, ask=0.10, tail_ask=None):
+async def run_check(tmp_path, now, ask=0.10, tail_ask=None, meta_status=200):
     cfg = weather_cfg(tmp_path)
     closed_history(tmp_path / "cache")
-    transport, _ = live_api(ask, tail_ask)
+    transport, _ = live_api(ask, tail_ask, meta_status)
     async with Http(CFG, transport=transport) as http:
         return await live.check(cfg, http, now)
 
@@ -232,3 +238,34 @@ async def test_check_ignores_history_without_resolution_time(tmp_path):
     async with Http(CFG, transport=transport) as http:
         picks, _ = await live.check(weather_cfg(tmp_path), http, NOW_COMPARABLE)
     assert picks[0]["n_past"] == 34
+
+
+COLUMNS_AS_OF_2026_12_09 = [
+    "logged_at", "slug", "series", "station", "target", "run", "high_c", "bias", "sigma", "n_past", "bucket",
+    "prob", "ask", "fee", "cost", "edge", "fillable_usd", "stake", "comparable", "minutes_from_entry",
+    "result", "profit", "scored_at",
+]
+
+
+def test_paper_log_columns_never_change():
+    assert live.COLUMNS == COLUMNS_AS_OF_2026_12_09
+
+
+@pytest.mark.anyio
+async def test_check_logs_when_the_newest_run_became_available(tmp_path):
+    picks, _ = await run_check(tmp_path, NOW_COMPARABLE)
+    assert len(picks) == 1
+    lines = (tmp_path / "cache" / "checks" / "run_availability.jsonl").read_text(encoding="utf-8").splitlines()
+    assert [json.loads(l) for l in lines] == [{"checked_at": "2026-12-07T23:30:00+00:00",
+                                                "last_run_initialisation_time": 1796990400,
+                                                "last_run_availability_time": 1797016320}]
+    await run_check(tmp_path, NOW_COMPARABLE)
+    assert len((tmp_path / "cache" / "checks" / "run_availability.jsonl").read_text(encoding="utf-8").splitlines()) == 2
+
+
+@pytest.mark.anyio
+async def test_check_carries_on_when_the_metadata_fails(tmp_path, capsys):
+    picks, _ = await run_check(tmp_path, NOW_COMPARABLE, meta_status=500)
+    assert len(picks) == 1
+    assert "couldn't log ECMWF run availability" in capsys.readouterr().out
+    assert not (tmp_path / "cache" / "checks" / "run_availability.jsonl").exists()
