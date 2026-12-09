@@ -37,7 +37,7 @@ Always go through `uv run` so the right environment is used. Don't call `python`
 
 - **`data/` is gitignored, so it does not sync between machines.** That includes `data/cache/` (Open-Meteo forecast responses; the full first download takes ~2 days because of the free-tier daily limit), `data/paper.csv` (logged paper picks) and scan output. If you need the cache or paper log on another machine, copy `data/` over by hand. Don't start a second download on a machine that doesn't have the cache without checking with the user first.
 - **Don't tune `src/pmscan/weather/rule.py` after seeing backtest results.** The rule was fixed before the results on purpose. A dead result stays dead.
-- **`tests/weather/test_golden.py` pins the rule's picks.** Changed picks, days or large value changes mean the rule's behaviour changed. Last-digit differences in bias/sigma only, on another OS, may be float noise: look before doing anything. Either way, don't regenerate it to make it pass.
+- **`tests/weather/test_golden.py` pins the rule's picks.** The test allows optimizer noise (about 1e-7 across machines) in bias, sigma and probabilities. A failure now means a pick, a day or a value moved by more than noise: the rule's behaviour changed. Don't regenerate it to make it pass.
 - **`tests/weather/test_leaks.py` must stay independent of the code it tests.** It writes the 18:00 entry and 8h lead as literals on purpose; don't import them from `rule.py`.
 - **Open-Meteo rate limits.** 10,000 calls/day, 5,000/hour. Exit code 3 means the daily limit was hit; rerun after it resets. Leave room for `check` on download days.
 - **`pmscan score` only fills `result`, `profit`, `scored_at`.** Never rewrite the logged columns in `data/paper.csv`.
