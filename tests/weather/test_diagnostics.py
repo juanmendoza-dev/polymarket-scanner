@@ -8,6 +8,7 @@ import pytest
 from conftest import load_fixture
 from pmscan.weather import diagnostics as dg
 from pmscan.weather.rule import cost_per_share
+from pmscan.weather.backtest import brier_rows
 from pmscan.weather.summary import brier, write_summary
 from test_backtest import run_all, world  # noqa: F401  (pytest fixture)
 
@@ -170,3 +171,60 @@ def test_winner_z_and_fit_lines(world):
     assert "| 30-59 |" in text
     assert [dg.n_past_band(n) for n in (29, 30, 59, 60, 119, 120, 400)] == ["<30", "30-59", "30-59", "60-119",
                                                                           "60-119", "120+", "120+"]
+
+
+def _fair_world(tmp_path):
+    """Market mids are the true distribution (forecast + 1, sigma 1), so there is no edge to find. Forecasts
+    vary only 18-20 °C across dates, so a shuffled forecast is still close: the placebo's fit stays confident
+    (small sigma) but wrong, and it does place bets."""
+    import random
+
+    from pmscan.rawio import write_json_atomic
+    from pmscan.weather.backtest import assemble
+    from pmscan.weather.events import CityDay
+    from pmscan.weather.forecasts import candidate_runs, entry_time, run_path
+    from test_backtest import STATIONS, _buckets, _day_end, _hourly, _market, write_prices
+
+    cache = tmp_path / "cache"
+    days = []
+    for series, code, seed in (("s", "KAAA", 5), ("t", "EGGG", 6)):
+        rng = random.Random(seed)
+        tz = STATIONS[code].tz
+        for k in range(70):
+            target = date(2026, 6, 1) + timedelta(days=k)
+            entry = entry_time(target, tz)
+            f = round(rng.uniform(18, 20), 1)
+            truth = f + 1.0 + rng.gauss(0, 1.0)
+            cd = CityDay(series, f"{series}-{target}", target, code, _buckets(series, target, math.floor(truth + 0.5)),
+                         _day_end(target, tz) + timedelta(hours=8), 0.01)
+            run = candidate_runs(entry)[0]
+            write_json_atomic(run_path(cache, code, run), _hourly(run, f))
+            write_prices(cache, cd, entry, _market(f + 1.0, 1.0, cd.buckets))
+            days.append(cd)
+    return assemble(days, STATIONS, cache)[0]
+
+
+def test_placebo_shuffles_highs_within_each_city_and_nothing_else(tmp_path):
+    days = _fair_world(tmp_path)
+    shuffled = dg.placebo_days(days)
+    assert shuffled == dg.placebo_days(days)  # seeded
+    assert [d.cd for d in shuffled] == [d.cd for d in days]
+    assert [d.mids for d in shuffled] == [d.mids for d in days]
+    for series in ("s", "t"):
+        a = sorted(d.high_c for d in days if d.cd.series == series)
+        b = sorted(d.high_c for d in shuffled if d.cd.series == series)
+        assert a == b
+    assert sum(x.high_c != y.high_c for x, y in zip(days, shuffled)) > 100
+
+
+def test_placebo_loses_against_fair_prices(tmp_path):
+    from pmscan.weather.backtest import score_days
+
+    days = _fair_world(tmp_path)
+    real_rows = brier_rows(score_days(days)[0])
+    p = dg.placebo(days)
+    assert p["bets"] > 20
+    assert p["profit_per_bet"] < 0
+    assert p["brier"] > brier(real_rows)[0]
+    assert p["log"] > dg.log_score(real_rows)[0]
+    assert "### Placebo" in "\n".join(dg.placebo_lines(days))

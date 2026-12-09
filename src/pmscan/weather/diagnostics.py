@@ -6,16 +6,19 @@ spread sits, whether the probabilities are calibrated, and whether the harness c
 
 import json
 import math
+import random
+from collections import defaultdict
 from collections.abc import Iterable
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
 from pmscan.metrics import best_ask, best_bid, levels
-from pmscan.weather.backtest import Scored, _winner_c, place_bets
+from pmscan.weather.backtest import Day, Scored, _winner_c, brier_rows, place_bets, score_days
 from pmscan.weather.rule import ADDED_COST, cost_per_share, settle
-from pmscan.weather.summary import _grouped, _usd, cluster_range, stats, week_of
+from pmscan.weather.summary import _grouped, _num, _usd, brier, cluster_range, stats, week_of
 
 CURVE_COSTS = (0.0, 0.01, 0.02, 0.03, 0.04, 0.06, 0.08, 0.10)
 BANDS = ((0.05, 0.10, "5-10c"), (0.10, 0.20, "10-20c"), (0.20, 0.50, "20-50c"), (0.50, 0.95, "50-95c"))
@@ -300,3 +303,50 @@ def fit_lines(scored: list[Scored], bets: list[dict], rows: list[dict], limit: i
         "",
     ]
     return lines
+
+
+# ---- placebo (F9) ----
+
+def placebo_days(days: list[Day], seed: int = 0) -> list[Day]:
+    """The same city-days with each forecast high moved to another date of the same series and station. Prices,
+    outcomes and timing stay put, so any edge left is something the harness manufactured."""
+    groups: dict[tuple, list[int]] = defaultdict(list)
+    for i, d in enumerate(days):
+        groups[(d.cd.series, d.station.code)].append(i)
+    rng = random.Random(seed)
+    out = list(days)
+    for key in sorted(groups):
+        idx = sorted(groups[key], key=lambda i: days[i].cd.target)
+        highs = [days[i].high_c for i in idx]
+        rng.shuffle(highs)
+        for i, h in zip(idx, highs):
+            out[i] = replace(days[i], high_c=h)
+    return out
+
+
+def placebo(days: list[Day], seed: int = 0) -> dict:
+    scored, _ = score_days(placebo_days(days, seed))
+    bets = place_bets(scored, ADDED_COST)
+    rows = brier_rows(scored)
+    s = stats(bets)
+    ours, market = brier(rows)
+    log_ours, log_market = log_score(rows)
+    return {"bets": s["bets"], "profit_per_bet": s["profit_per_bet"] if s["bets"] else None,
+            "brier": ours, "brier_market": market, "log": log_ours, "log_market": log_market}
+
+
+def placebo_lines(days: list[Day]) -> list[str]:
+    p = placebo(days)
+    return [
+        "### Placebo (forecasts shuffled; should lose about the cost)",
+        "",
+        "Each city's forecast highs are shuffled across its dates (seed 0) and everything is refitted and rerun. "
+        "The forecasts now carry no information, so this should lose roughly the added cost per share and score "
+        "worse than the market. If it makes money, the harness is manufacturing profit (stale or optimistic prices).",
+        "",
+        "| | bets | profit per bet | Brier ours / market | log score ours / market |",
+        "|---|---|---|---|---|",
+        f"| placebo | {p['bets']} | {_usd(p['profit_per_bet'])} | {_num(p['brier'])} / {_num(p['brier_market'])} "
+        f"| {_num(p['log'])} / {_num(p['log_market'])} |",
+        "",
+    ]
