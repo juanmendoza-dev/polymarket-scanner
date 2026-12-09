@@ -1,6 +1,8 @@
 # Build session: research docs and a research-harness skeleton (offline, blind)
 
-You are an Opus agent (extra high thinking) running on the user's **Mac**, in your own worktree. The user is away for about 4 hours and can't answer questions. Another Claude session is running on the user's Windows PC at the same time (`docs/handoff/pc-prep-prompt.md`); it owns `data/`, `ROADMAP.md` and `AGENTS.md` for now.
+You are an Opus agent (extra high thinking) running in your own worktree, on either the user's Mac or their Windows PC. The user is away for about 4 hours and can't answer questions. Another Claude session may be running at the same time (`docs/handoff/pc-prep-prompt.md`, on the PC, in the main checkout); it owns `data/`, `ROADMAP.md` and `AGENTS.md` for now.
+
+**If you're on the same machine as that session:** never touch the main checkout (don't edit, commit, merge, pull or `uv sync` in it), only your worktree. Your worktree needs its own environment, so run `uv sync` there. Don't read or write the main checkout's `data/`. Do **not** run `gwt land` (see Finish): push the branch and stop.
 
 ## Read first
 
@@ -12,7 +14,16 @@ You are an Opus agent (extra high thinking) running on the user's **Mac**, in yo
 gwt new research-harness     # creates ../polymarket-scanner-research-harness on branch research-harness-work
 ```
 
-Work only in that worktree. Commit and push the branch in small steps (roughly 10-15 commits). When finished and the suite is green, run `gwt land research-harness` from the main checkout. Never squash, never force-push, never leave the main checkout dirty.
+If `gwt` isn't installed (it may not be on Windows), use plain git from the main checkout instead, then work only in the new folder:
+
+```
+git fetch origin
+git worktree add ../polymarket-scanner-research-harness -b research-harness-work origin/main
+cd ../polymarket-scanner-research-harness
+uv sync
+```
+
+Work only in that worktree. Commit and push the branch (`git push -u origin research-harness-work`) in small steps (roughly 10-15 commits). Never squash, never force-push, never leave any checkout dirty.
 
 ## Hard rules
 
@@ -51,5 +62,8 @@ Do **not** build data adapters, downloaders, calibration code that reads real da
 
 1. Full suite green, golden test and existing tests untouched.
 2. Write `docs/handoff/06-research-harness-summary.md`: what you built (a table of commits), the mutation table, decisions you made and why, anything you skipped, and what the user should decide next. Keep it short.
-3. Push the branch, then `gwt land research-harness`. If landing reports a conflict, don't resolve it by discarding the other side; stop and describe it in the summary.
+3. Push the branch. **Landing it on `main` is a separate step:**
+   - If you're on the Mac, with no other session using the main checkout, run `gwt land research-harness`.
+   - If another session might be using the main checkout (you're on the PC), **stop after pushing the branch**. Say in your summary that the branch is ready to land and that `gwt land research-harness` (or `git merge --no-ff research-harness-work` from a clean main checkout, then push) should be run once the other session is done. Merging into a checkout someone else is working in can wreck their uncommitted work.
+   - If landing reports a conflict, don't resolve it by discarding the other side; stop and describe it in the summary.
 4. Don't touch `ROADMAP.md` or `AGENTS.md`. State in your summary which roadmap lines should change, and the user will have them updated.
