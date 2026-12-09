@@ -17,6 +17,7 @@ Legend: `[x]` done, `[~]` in progress, `[ ]` not started, `[?]` unknown (needs c
 
 ## Next actions (in order)
 
+0. [~] PC prep session prompt written: `docs/handoff/pc-prep-prompt.md` (pytest, finish the download, `datacheck`, stay blind). Not yet run.
 1. [ ] At the PC: `git pull`, `uv sync`, `uv run pytest`. It must be green there (the real test of the Windows and golden-tolerance fixes).
 2. [ ] At the PC: finish the cache download, run `uv run pmscan datacheck`, record the numbers here (list in Phase 3). If "seriesSlug differs" isn't "none", R3's price-file fallback (step 7 in `agent2-prompt.md`) comes first.
 3. [ ] Decide U2, U3, U6, U7 (see Phase 3).
