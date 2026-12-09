@@ -1,8 +1,12 @@
 import copy
 import json
 import re
+import tomllib
 from datetime import date, datetime, time, timedelta, timezone
+from pathlib import Path, PurePath, PureWindowsPath
 from zoneinfo import ZoneInfo
+
+import pytest
 
 from conftest import load_fixture
 from pmscan import cli
@@ -122,11 +126,25 @@ def test_no_cache_says_so(tmp_path):
     assert path is None and "no cache" in text
 
 
+def toml_path(path: PurePath) -> str:
+    """A path as a TOML string, with forward slashes. Written as-is, a Windows path breaks the file: in a TOML
+    basic string the \\U of C:\\Users starts a unicode escape."""
+    return '"' + path.as_posix() + '"'
+
+
+def test_toml_path_survives_a_windows_path():
+    p = PureWindowsPath(r"C:\Users\x\AppData\Local\Temp\pytest-0\data\cache")
+    with pytest.raises(tomllib.TOMLDecodeError):
+        tomllib.loads(f'cache_dir = "{p}"\n')  # the old way
+    got = tomllib.loads(f"cache_dir = {toml_path(p)}\n")["cache_dir"]
+    assert PureWindowsPath(got) == p
+
+
 def test_cli_writes_the_report_next_to_the_cache(tmp_path, capsys):
     build_cache(tmp_path)
     conf = tmp_path / "config.toml"
     w = cfg_for(tmp_path)["weather"]
-    conf.write_text(f'[weather]\ncache_dir = "{w["cache_dir"]}"\nstart_date = "2026-04-03"\n'
+    conf.write_text(f'[weather]\ncache_dir = {toml_path(Path(w["cache_dir"]))}\nstart_date = "2026-04-03"\n'
                     'series = ["chicago-daily-weather"]\n', encoding="utf-8")
     assert cli.main(["datacheck", "--config", str(conf)]) == 0
     assert (tmp_path / "data" / "datacheck.md").exists()
