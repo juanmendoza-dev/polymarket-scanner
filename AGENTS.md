@@ -4,6 +4,16 @@ Read-only Polymarket tools (`pmscan`). Two parts: a scanner that snapshots open 
 
 The README has the full usage and how to read the outputs. Specs and plans are in `docs/superpowers/`.
 
+## Roadmap (keep it current)
+
+`ROADMAP.md` in the repo root is the single place that tracks where the project stands. Read it at the start of every session, and update it before you finish any session that changed the project's state.
+
+- **Update it when:** a step is finished, a decision is made, something new is learned (for example numbers from `pmscan datacheck`, cache size, which machine holds `data/`), something becomes blocked or unblocked, or a handoff prompt or summary is written.
+- **How:** tick the checkbox (`[x]` done, `[~]` in progress, `[ ]` not started, `[?]` unknown), edit "Where we are right now" and "Next actions", and add one row to the progress log (date, machine, what happened). Add a row to the decision log for any decision, with the reason. Move finished items into "Done so far".
+- **Keep it short and true.** Status only; detail stays in `docs/`. Don't mark something done that you didn't verify, and use `[?]` when you can't tell.
+- **Stay blind.** Don't put backtest results or the verdict into the roadmap or any other file until the user has done the unseal step (Phase 3). Record "not seen yet" instead.
+- Commit the roadmap update with the work it describes, or on its own with a short plain message, and push.
+
 ## Setup
 
 Uses [uv](https://docs.astral.sh/uv/), Python >= 3.11. Works the same on macOS and Windows.
