@@ -31,7 +31,7 @@ Always go through `uv run` so the right environment is used. Don't call `python`
 - **`pmscan score` only fills `result`, `profit`, `scored_at`.** Never rewrite the logged columns in `data/paper.csv`.
 - **`record_fixtures` hits the live API.** Run it only on purpose.
 - Tests must stay offline.
-- **macOS: "No module named pmscan" after `uv sync`.** macOS can flag the editable-install `.pth` file in `.venv` as hidden and Python then skips it. Pytest still passes (it adds `src` itself), but `uv run pmscan` fails. Fix: `chflags nohidden .venv/lib/python*/site-packages/*.pth`.
+- **macOS: "No module named pmscan".** macOS can flag the `.pth` files in `.venv` as hidden, and Python then skips them. Until 2026-12-09 this broke pytest too (every test failed to import); `pythonpath = ["src"]` in `pyproject.toml` now covers pytest. For the CLI, `chflags nohidden .venv/lib/python*/site-packages/*.pth` fixes it, but the flag can come back by itself within seconds, not only after `uv sync` (seen on the Mac, repo under `~/Desktop`). If it does, run `PYTHONPATH=src uv run pmscan ...`.
 - **Some networks (e.g. school Wi-Fi) reset connections to `gamma-api.polymarket.com` and `clob.polymarket.com`**, so `pmscan scan` fails with a ConnectError. Open-Meteo and GitHub can still work. Use another network; don't work around it for the user without asking.
 
 ## Git
