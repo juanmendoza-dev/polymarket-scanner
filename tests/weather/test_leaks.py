@@ -283,6 +283,32 @@ def test_boundary_days_one_minute_either_side_of_entry(world, city):
     assert _scored(got, x.slug).probs == probs
 
 
+@pytest.mark.parametrize("city", [c.series for c in CITIES])
+def test_day_that_closed_early_still_counts(world, city):
+    """E closed at 15:00 local on its own target day because the top bucket won (a warm surprise: "31°C or higher"
+    was already reached). It was open at its own entry, 18:00 the day before, so it is still a test day. Its outcome
+    was public 3h before the next day's entry, so it counts in that day's fit, and which bucket won matters there.
+    A filter that drops days closing before their local day ends keys on the outcome; this catches one."""
+    c = next(c for c in CITIES if c.series == city)
+    group = _group(world, city)
+    e, nxt = group[-3], group[-2]
+    assert not e.buckets[-1].won  # so _flip really changes the winner
+    closed = datetime.combine(e.target, time(15), tzinfo=ZoneInfo(c.station.tz)).astimezone(UTC)
+    assert world.entry[e.slug] < closed < world.entry[nxt.slug]  # by the test's own clock
+
+    _, plain, _ = run_all(world, group)
+    early = [replace(_flip(cd), resolved_at=closed) if cd is e else cd for cd in group]
+    _, got, _ = run_all(world, early)
+    assert e.slug in {s.day.cd.slug for s in got}
+    assert _scored(got, nxt.slug).n_past == _scored(plain, nxt.slug).n_past + 1
+    assert _scored(got, nxt.slug).n_past == sum(1 for cd in early if cd.resolved_at < world.entry[nxt.slug])
+
+    same_time_old_winner = [replace(cd, resolved_at=closed) if cd is e else cd for cd in group]
+    _, other, _ = run_all(world, same_time_old_winner)
+    assert _scored(other, nxt.slug).n_past == _scored(got, nxt.slug).n_past
+    assert _scored(other, nxt.slug).probs != _scored(got, nxt.slug).probs
+
+
 def test_fallback_skips_to_older_runs_never_newer(world):
     """Allowed run unavailable at source, the 6h-older one has data, and a newer forbidden run has data too."""
     c = CITIES[0]
