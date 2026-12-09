@@ -31,6 +31,8 @@ Always go through `uv run` so the right environment is used. Don't call `python`
 - **`pmscan score` only fills `result`, `profit`, `scored_at`.** Never rewrite the logged columns in `data/paper.csv`.
 - **`record_fixtures` hits the live API.** Run it only on purpose.
 - Tests must stay offline.
+- **macOS: "No module named pmscan" after `uv sync`.** macOS can flag the editable-install `.pth` file in `.venv` as hidden and Python then skips it. Pytest still passes (it adds `src` itself), but `uv run pmscan` fails. Fix: `chflags nohidden .venv/lib/python*/site-packages/*.pth`.
+- **Some networks (e.g. school Wi-Fi) reset connections to `gamma-api.polymarket.com` and `clob.polymarket.com`**, so `pmscan scan` fails with a ConnectError. Open-Meteo and GitHub can still work. Use another network; don't work around it for the user without asking.
 
 ## Git
 
@@ -50,4 +52,6 @@ Update this section when direction changes, and keep it short.
 
 - Scanner: done, first run findings are in spec section 17.
 - Weather edge test: `backtest`, `check`, `score` all implemented. Verdict depends on finishing the forecast download and running `pmscan backtest`; see `data/backtest/summary.md` where the data exists.
+- Unconfirmed as of 2026-12-09: whether the forecast download finished, and what the verdict is. `data/` was not on the Mac. See `docs/next-steps.md` for the checklist.
+- Open question: which venue the user can trade on (polymarket.com bars US-located traders from trading; Polymarket US lists far fewer weather cities). Filter any verdict to tradeable cities before acting on it.
 - Next: finish the download on whichever machine holds `data/cache/`, read the backtest verdict, then paper trade with `check` only if the verdict is promising.
