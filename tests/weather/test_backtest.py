@@ -298,3 +298,9 @@ def test_bets_and_buckets_carry_price_age(world):
     assert x["price_age_min"] == 30  # write_prices puts the used point 30 min before entry
     assert x["max_price_age_min"] == 30
     assert {r["price_age_min"] for r in brier_rows(scored)} == {30}
+
+
+def test_scored_days_carry_fit_health(world):
+    _, _, scored, bets, x = world
+    assert all(s.converged and not s.at_bound for s in scored)
+    assert x["fit_ok"] is True

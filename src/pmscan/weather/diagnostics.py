@@ -13,9 +13,9 @@ import numpy as np
 import pandas as pd
 
 from pmscan.metrics import best_ask, best_bid, levels
-from pmscan.weather.backtest import Scored, place_bets
+from pmscan.weather.backtest import Scored, _winner_c, place_bets
 from pmscan.weather.rule import ADDED_COST, cost_per_share, settle
-from pmscan.weather.summary import _usd, cluster_range, stats, week_of
+from pmscan.weather.summary import _grouped, _usd, cluster_range, stats, week_of
 
 CURVE_COSTS = (0.0, 0.01, 0.02, 0.03, 0.04, 0.06, 0.08, 0.10)
 BANDS = ((0.05, 0.10, "5-10c"), (0.10, 0.20, "10-20c"), (0.20, 0.50, "20-50c"), (0.50, 0.95, "50-95c"))
@@ -252,3 +252,51 @@ def score_lines(rows: list[dict]) -> list[str]:
           f"| {_p(b['observed'])} |" for a, b in zip(cal_ours, cal_market)],
         "",
     ]
+
+
+# ---- fit health (F10) ----
+
+N_PAST_BANDS = ((30, 60, "30-59"), (60, 120, "60-119"), (120, 10**9, "120+"))
+Z_LIMIT = 4.0
+
+
+def n_past_band(n: int) -> str:
+    return next(label for lo, hi, label in N_PAST_BANDS if lo <= n < hi) if n >= N_PAST_BANDS[0][0] else f"<{N_PAST_BANDS[0][0]}"
+
+
+def winner_z(s: Scored) -> float:
+    """How many sigmas the winning bucket sat from the model's mean: its midpoint, or its finite edge if open-ended."""
+    lo, hi = _winner_c(s.day.cd)
+    x = (lo + hi) / 2 if math.isfinite(lo) and math.isfinite(hi) else lo if math.isfinite(lo) else hi
+    return (x - (s.day.high_c + s.bias)) / s.sigma
+
+
+def fit_lines(scored: list[Scored], bets: list[dict], rows: list[dict], limit: int = 20) -> list[str]:
+    far = sorted(((winner_z(s), s) for s in scored), key=lambda t: -abs(t[0]))
+    far = [(z, s) for z, s in far if abs(z) > Z_LIMIT]
+    lines = [
+        "### Fit health",
+        "",
+        f"Of {len(scored):,} fits: {sum(not s.converged for s in scored):,} didn't converge, "
+        f"{sum(s.at_bound for s in scored):,} ended on a bound (bias ±10 °C, sigma 0.5 or 10 °C). "
+        f"{len(far):,} days had a winner more than {Z_LIMIT:.0f} sigma from the model's mean"
+        + (" (largest first):" if far else "."),
+        "",
+    ]
+    if far:
+        lines += [
+            "| city-day | forecast high °C | bias | sigma | winner | z |",
+            "|---|---|---|---|---|---|",
+            *[f"| {s.day.cd.slug} | {s.day.high_c:.1f} | {s.bias:+.2f} | {s.sigma:.2f} | "
+              f"{next(b.label for b in s.day.cd.buckets if b.won)} | {z:+.1f} |" for z, s in far[:limit]],
+            "",
+        ]
+    lines += [
+        "By how many past days the fit had:",
+        "",
+        "| past days | bets | win rate | profit | profit/bet | Brier ours | Brier market |",
+        "|---|---|---|---|---|---|---|",
+        *_grouped(bets, rows, lambda r: n_past_band(r["n_past"])),
+        "",
+    ]
+    return lines

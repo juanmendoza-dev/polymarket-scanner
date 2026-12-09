@@ -5,7 +5,7 @@ import pytest
 
 from conftest import load_fixture
 from pmscan.weather.events import Bucket, parse_event
-from pmscan.weather.model import bucket_probs, fit, to_c
+from pmscan.weather.model import bucket_probs, fit, fit_info, to_c
 
 CHICAGO = parse_event(load_fixture("weather/closed_events.json")[0], closed=True)
 
@@ -58,3 +58,25 @@ def test_open_ended_winner_bucket():
     past = [(10.0, -math.inf, 8.5)] * 20 + [(10.0, 8.5, 9.5)] * 20 + [(10.0, 9.5, math.inf)] * 20
     bias, sigma = fit(past)
     assert math.isfinite(bias) and math.isfinite(sigma)
+
+
+def test_fit_is_fit_info_without_the_flags():
+    past = _synthetic(200, bias=-0.7, sigma=1.6, seed=3)
+    bias, sigma, converged, at_bound = fit_info(past)
+    assert fit(past) == (bias, sigma)
+    assert converged and not at_bound
+
+
+def test_degenerate_history_is_flagged_at_bound():
+    past = [(float(f), f - 0.5, f + 0.5) for f in range(40)]  # forecast always in the winning bucket
+    bias, sigma, _, at_bound = fit_info(past)
+    assert sigma == pytest.approx(0.5) and at_bound
+    warm = [(10.0, 14.5, math.inf)] * 40  # winner always 4.5 °C+ above the forecast: bias runs to its bound
+    assert fit_info(warm)[0] == pytest.approx(10.0) and fit_info(warm)[3]
+
+
+def test_flat_likelihood_is_not_converged():
+    """Every winner 20 °C above the forecast: all likelihoods clip, the optimizer stays at the start."""
+    bias, sigma, converged, _ = fit_info([(10.0, 30.0, math.inf)] * 40)
+    assert (bias, sigma) == (0.0, 1.5)
+    assert not converged

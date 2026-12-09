@@ -148,3 +148,25 @@ def test_score_lines_render(world):
     _, _, scored, _, _ = world
     text = "\n".join(dg.score_lines(brier_rows(scored)))
     assert "### Accuracy" in text and "| 90%-100% |" in text and "Brier (per bucket)" in text
+
+
+def test_winner_z_and_fit_lines(world):
+    from dataclasses import replace
+
+    from pmscan.weather.backtest import brier_rows
+
+    _, _, scored, bets, _ = world
+    s = scored[0]
+    lo, hi = next((b.lo, b.hi) for b in s.day.cd.buckets if b.won)
+    assert dg.winner_z(s) == pytest.approx(((lo + hi) / 2 - s.day.high_c - s.bias) / s.sigma)
+    # a far-off day: the top bucket ("31°C or higher") won, so z uses its finite edge 30.5
+    top = len(s.day.cd.buckets) - 1
+    far_cd = replace(s.day.cd, buckets=tuple(replace(b, won=i == top) for i, b in enumerate(s.day.cd.buckets)))
+    far = replace(s, day=replace(s.day, cd=far_cd), at_bound=True)
+    assert dg.winner_z(far) == pytest.approx((30.5 - s.day.high_c - s.bias) / s.sigma)
+    assert dg.winner_z(far) > 4
+    text = "\n".join(dg.fit_lines([far, *scored[1:]], bets, brier_rows(scored)))
+    assert "1 ended on a bound" in text and far_cd.slug in text
+    assert "| 30-59 |" in text
+    assert [dg.n_past_band(n) for n in (29, 30, 59, 60, 119, 120, 400)] == ["<30", "30-59", "30-59", "60-119",
+                                                                          "60-119", "120+", "120+"]

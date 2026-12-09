@@ -24,8 +24,13 @@ def bucket_probs(mu_c: float, sigma_c: float, buckets: Sequence[Bucket]) -> list
     return list(ndtr((hi - mu_c) / sigma_c) - ndtr((lo - mu_c) / sigma_c))
 
 
-def fit(past: list[tuple[float, float, float]]) -> tuple[float, float]:
-    """past = (forecast high °C, winning bucket lo °C, hi °C) per day. Returns (bias, sigma) in °C."""
+BOUND_TOL = 1e-6
+
+
+def fit_info(past: list[tuple[float, float, float]]) -> tuple[float, float, bool, bool]:
+    """fit, plus whether it converged and whether bias or sigma ended on a bound. An optimizer that never moved
+    from the start doesn't count as converged: when every past winner is far from the forecast, each day's
+    likelihood is clipped, the surface is flat, and L-BFGS-B reports success at (0, 1.5)."""
     f, lo, hi = (np.array(col, dtype=float) for col in zip(*past))
 
     def nll(params):
@@ -34,4 +39,12 @@ def fit(past: list[tuple[float, float, float]]) -> tuple[float, float]:
         return -np.sum(np.log(np.maximum(p, 1e-12)))
 
     res = minimize(nll, START, method="L-BFGS-B", bounds=[BIAS_BOUNDS, SIGMA_BOUNDS])
-    return float(res.x[0]), float(res.x[1])
+    bias, sigma = float(res.x[0]), float(res.x[1])
+    at_bound = any(abs(v - b) < BOUND_TOL for v, bounds in ((bias, BIAS_BOUNDS), (sigma, SIGMA_BOUNDS)) for b in bounds)
+    return bias, sigma, bool(res.success) and res.nit > 0, at_bound
+
+
+def fit(past: list[tuple[float, float, float]]) -> tuple[float, float]:
+    """past = (forecast high °C, winning bucket lo °C, hi °C) per day. Returns (bias, sigma) in °C."""
+    bias, sigma, _, _ = fit_info(past)
+    return bias, sigma

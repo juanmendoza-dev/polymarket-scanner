@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 
 from pmscan.weather.events import CityDay
 from pmscan.weather.forecasts import daily_high, entry_time, forecast_status, load_forecast
-from pmscan.weather.model import bucket_probs, fit, to_c
+from pmscan.weather.model import bucket_probs, fit, fit_info, to_c
 from pmscan.weather.prices import age_minutes, load_price_points
 from pmscan.weather.rule import MIN_PAST_DAYS, choose, cost_per_share, settle, sum_ok
 from pmscan.weather.stations import Station
@@ -39,6 +39,8 @@ class Scored:
     bias: float
     sigma: float
     n_past: int
+    converged: bool = True  # the optimizer's own success flag
+    at_bound: bool = False  # bias or sigma ended on a bound (sigma at its 0.5 °C floor counts)
 
 
 def _day_end(cd: CityDay, tz: str) -> datetime:
@@ -88,6 +90,10 @@ def fit_days(past: list[Day]) -> tuple[float, float]:
     return fit([(p.high_c, *_winner_c(p.cd)) for p in past])
 
 
+def fit_days_info(past: list[Day]) -> tuple[float, float, bool, bool]:
+    return fit_info([(p.high_c, *_winner_c(p.cd)) for p in past])
+
+
 def score_days(days: list[Day]) -> tuple[list[Scored], Counter]:
     """Model probabilities for every city-day that has 30+ resolved past days and usable prices."""
     groups: dict[tuple, list[Day]] = defaultdict(list)
@@ -113,8 +119,9 @@ def score_days(days: list[Day]) -> tuple[list[Scored], Counter]:
         if not sum_ok(d.mids):
             skips["price sum off"] += 1
             continue
-        bias, sigma = fit_days(past)
-        scored.append(Scored(d, bucket_probs(d.high_c + bias, sigma, d.cd.buckets), bias, sigma, len(past)))
+        bias, sigma, converged, at_bound = fit_days_info(past)
+        probs = bucket_probs(d.high_c + bias, sigma, d.cd.buckets)
+        scored.append(Scored(d, probs, bias, sigma, len(past), converged, at_bound))
     return scored, skips
 
 
@@ -148,6 +155,7 @@ def place_bets(scored: list[Scored], added: float) -> list[dict]:
                 "profit": settle(cost, won),
                 "price_age_min": _age(d, i),
                 "max_price_age_min": _max_age(d),
+                "fit_ok": s.converged and not s.at_bound,
             }
         )
     return bets
@@ -182,6 +190,7 @@ def brier_rows(scored: list[Scored]) -> list[dict]:
         for i, (b, p, m) in enumerate(zip(s.day.cd.buckets, s.probs, s.day.mids)):
             rows.append(
                 {"slug": s.day.cd.slug, "target": s.day.cd.target, "series": s.day.cd.series, "bucket": b.label,
-                 "prob": p, "market": m / total, "won": bool(b.won), "mid": m, "price_age_min": _age(s.day, i)}
+                 "prob": p, "market": m / total, "won": bool(b.won), "mid": m, "price_age_min": _age(s.day, i),
+                 "n_past": s.n_past}
             )
     return rows
