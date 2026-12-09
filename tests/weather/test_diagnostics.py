@@ -1,6 +1,6 @@
 import json
 import math
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 import pandas as pd
 import pytest
@@ -228,3 +228,38 @@ def test_placebo_loses_against_fair_prices(tmp_path):
     assert p["brier"] > brier(real_rows)[0]
     assert p["log"] > dg.log_score(real_rows)[0]
     assert "### Placebo" in "\n".join(dg.placebo_lines(days))
+
+
+def test_breakdown_keys_on_bets_and_rows(tmp_path):
+    from pmscan.weather.backtest import assemble, place_bets, score_days
+    from test_golden import STATIONS as GOLDEN_STATIONS
+    from test_golden import world_b
+
+    cache = tmp_path / "b"
+    scored, _ = score_days(assemble(world_b(cache), GOLDEN_STATIONS, cache)[0])
+    bets, rows = place_bets(scored, 0.02), brier_rows(scored)
+    f_bets = [b for b in bets if b["series"] == "f"]
+    assert {b["unit"] for b in f_bets} == {"F"} and {b["unit"] for b in bets if b["series"] == "j"} == {"C"}
+    assert {b["run_used"] for b in f_bets} == {"primary", "-6h"}  # every 7th °F day falls back
+    for b in bets:
+        behind = (b["entry"] - b["run"]).total_seconds() / 3600
+        assert (b["run_used"] == "primary") == (behind < 14)
+    assert {b["source"] for b in bets} == {"unknown"}  # synthetic CityDays don't say how they resolve
+    assert {b["cycle"] for b in bets} == {"from 2026-05-12 06Z"}  # every scored day here is after the change
+    text = "\n".join(dg.breakdown_lines(bets, rows))
+    for heading in ("Forecast run used", "Unit", "Resolution source", "ECMWF model cycle"):
+        assert heading in text
+    assert "| -6h |" in text and "| F |" in text
+
+
+def test_cycle_tag_switches_at_the_2026_05_12_06z_run(world):
+    from dataclasses import replace
+
+    from pmscan.weather.backtest import tags
+
+    d = world[2][0].day
+    before = replace(d, run=datetime(2026, 5, 12, 0, tzinfo=timezone.utc), entry=datetime(2026, 5, 12, 8, tzinfo=timezone.utc))
+    after = replace(d, run=datetime(2026, 5, 12, 6, tzinfo=timezone.utc), entry=datetime(2026, 5, 12, 14, tzinfo=timezone.utc))
+    assert tags(before)["cycle"] == "before 2026-05-12 06Z" and tags(before)["run_used"] == "primary"
+    assert tags(after)["cycle"] == "from 2026-05-12 06Z"
+    assert tags(replace(after, run=datetime(2026, 5, 11, 18, tzinfo=timezone.utc)))["run_used"] == "-12h"

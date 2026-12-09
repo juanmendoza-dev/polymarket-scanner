@@ -12,13 +12,14 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from pmscan.weather.events import CityDay
-from pmscan.weather.forecasts import daily_high, entry_time, forecast_status, load_forecast
+from pmscan.weather.forecasts import candidate_runs, daily_high, entry_time, forecast_status, load_forecast
 from pmscan.weather.model import bucket_probs, fit, fit_info, to_c
 from pmscan.weather.prices import age_minutes, load_price_points
 from pmscan.weather.rule import MIN_PAST_DAYS, choose, cost_per_share, settle, sum_ok
 from pmscan.weather.stations import Station
 
 UTC = timezone.utc
+IFS_CYCLE_CHANGE = datetime(2026, 5, 12, 6, tzinfo=UTC)  # Open-Meteo: runs from here use IFS cycle 50R1
 
 
 @dataclass(frozen=True)
@@ -156,9 +157,21 @@ def place_bets(scored: list[Scored], added: float) -> list[dict]:
                 "price_age_min": _age(d, i),
                 "max_price_age_min": _max_age(d),
                 "fit_ok": s.converged and not s.at_bound,
+                **tags(d),
             }
         )
     return bets
+
+
+def tags(d: Day) -> dict:
+    """Grouping keys for the diagnostics: which run was used, unit, resolution source, IFS cycle."""
+    behind = int((candidate_runs(d.entry)[0] - d.run) / timedelta(hours=6))
+    return {
+        "run_used": "primary" if behind == 0 else f"-{6 * behind}h",
+        "unit": d.cd.buckets[0].unit,
+        "source": d.cd.source or "unknown",
+        "cycle": "from 2026-05-12 06Z" if d.run >= IFS_CYCLE_CHANGE else "before 2026-05-12 06Z",
+    }
 
 
 def _age(d: Day, i: int) -> float | None:
@@ -187,10 +200,11 @@ def brier_rows(scored: list[Scored]) -> list[dict]:
     rows = []
     for s in scored:
         total = sum(s.day.mids)
+        day_tags = tags(s.day)
         for i, (b, p, m) in enumerate(zip(s.day.cd.buckets, s.probs, s.day.mids)):
             rows.append(
                 {"slug": s.day.cd.slug, "target": s.day.cd.target, "series": s.day.cd.series, "bucket": b.label,
                  "prob": p, "market": m / total, "won": bool(b.won), "mid": m, "price_age_min": _age(s.day, i),
-                 "n_past": s.n_past}
+                 "n_past": s.n_past, **day_tags}
             )
     return rows

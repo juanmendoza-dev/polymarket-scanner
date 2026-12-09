@@ -350,3 +350,27 @@ def placebo_lines(days: list[Day]) -> list[str]:
         f"| {_num(p['log'])} / {_num(p['log_market'])} |",
         "",
     ]
+
+
+# ---- breakdowns (F4, F7, F16) ----
+
+BREAKDOWNS = (
+    ("run_used", "Forecast run used", "Fallback runs are 6h or 12h older than the rule's first choice."),
+    ("unit", "Unit", "°F cities have 2-degree buckets, °C cities 1-degree buckets."),
+    ("source", "Resolution source", "nws-cli days follow local standard time, an hour off our day window in DST."),
+    ("cycle", "ECMWF model cycle", "Open-Meteo says IFS runs from 2026-05-12 06Z use cycle 50R1; the fit pools both."),
+)
+
+
+def breakdown_lines(bets: list[dict], rows: list[dict]) -> list[str]:
+    lines = ["### Breakdowns", "", "Descriptive only; small groups swing a lot.", ""]
+    for key, title, note in BREAKDOWNS:
+        lines += [
+            f"{title}. {note}",
+            "",
+            f"| {key.replace('_', ' ')} | bets | win rate | profit | profit/bet | Brier ours | Brier market |",
+            "|---|---|---|---|---|---|---|",
+            *_grouped(bets, rows, lambda r, k=key: r[k]),
+            "",
+        ]
+    return lines
