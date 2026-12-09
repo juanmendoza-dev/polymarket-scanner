@@ -5,6 +5,7 @@ import pytest
 
 from conftest import load_fixture
 from pmscan.http import Http
+from pmscan.rawio import read_json, write_json_atomic
 from pmscan.weather import commands
 from pmscan.weather.forecasts import candidate_runs, entry_time, run_path
 from test_http import CFG
@@ -147,6 +148,24 @@ def test_missing_forecast_file_means_no_verdict(tmp_path):
     assert "bets at" not in text  # not even how many bets the rule placed
     assert "| test days (priced, after warm-up) |" in text  # the sample size stays
     assert not (tmp_path / "backtest" / "bets.csv").exists()  # stale results removed
+
+
+def test_price_file_holes_are_shown_but_dont_hold_back_the_verdict(tmp_path):
+    cfg, cache, days, stations = _offline_world(tmp_path)
+    path = cache / "prices" / "s" / f"{days[35].target}.json"
+    body = read_json(path)
+    body["history"].pop(days[35].buckets[0].yes_token)
+    write_json_atomic(path, body)
+    holes = "1 of 40 price files have at least one bucket with no history at all (1 buckets)"
+
+    summary, v = commands.run_rule(cfg, days, {}, stations, {}, NOW)
+    assert v in VERDICT_WORDS
+    assert holes in summary.read_text(encoding="utf-8")
+
+    run_path(cache, "KAAA", candidate_runs(entry_time(days[36].target, "America/Chicago"))[0]).unlink()
+    summary, v = commands.run_rule(cfg, days, {}, stations, {}, NOW)
+    assert v == "Incomplete data, no verdict"
+    assert holes in summary.read_text(encoding="utf-8")  # the held-back summary shows them too
 
 
 def test_allow_incomplete_shows_the_verdict_under_a_warning(tmp_path):

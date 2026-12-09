@@ -113,6 +113,24 @@ def test_report_has_every_section_and_the_right_counts(tmp_path):
     assert "Events whose own seriesSlug differs from the series file they were saved in: none." in text
 
 
+def test_unpriced_days_by_which_bucket_won(tmp_path):
+    cache = build_cache(tmp_path)
+    # day 35 (top won) gets a bucket whose only point is after entry: no price at entry, but not a hole
+    cd = parse_event(json.loads((cache / "events" / "closed" / "chicago-daily-weather.json").read_text(
+        encoding="utf-8"))[35], closed=True)
+    path = cache / "prices" / cd.series / f"{cd.target}.json"
+    body = json.loads(path.read_text(encoding="utf-8"))
+    body["history"][cd.buckets[0].yes_token] = [{"t": body["entry_ts"] + 60, "p": 0.05}]
+    write_json_atomic(path, body)
+    text = datacheck.report(cfg_for(tmp_path))
+    # day 9 (middle won) has a bucket with no history at all
+    assert _row(text, "no price at entry") == ["no price at entry", "0 (0%)", "1 (50%)", "1 (50%)", "2"]
+    # 40 days, less day 36 (closed before entry), day 5 (no forecast) and day 7 (no price file)
+    assert _row(text, "all days with a price file") == ["all days with a price file", "0 (0%)", "36 (97%)",
+                                                        "1 (3%)", "37"]
+    assert "1 have at least one bucket with no history at all (1 buckets)" in text  # day 35 isn't a hole
+
+
 def test_report_contains_no_results(tmp_path):
     build_cache(tmp_path)
     text = datacheck.report(cfg_for(tmp_path)).lower()

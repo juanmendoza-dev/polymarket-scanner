@@ -60,6 +60,29 @@ def early_closes(city_days, stations) -> dict[str, Counter]:
     return out
 
 
+def unpriced_by_winner(days: list[Day]) -> dict[str, Counter]:
+    """Winning bucket position for days with a price file where some bucket has no point at or before entry (the
+    backtest skips them as "no price at entry"), and for every day with a price file."""
+    out = {"no price at entry": Counter(), "all days with a price file": Counter()}
+    for d in days:
+        if d.mids is None:
+            continue
+        pos = _position(d.cd)
+        out["all days with a price file"][pos] += 1
+        if None in d.mids:
+            out["no price at entry"][pos] += 1
+    return out
+
+
+def _position_rows(counts: dict[str, Counter]) -> list[str]:
+    lines = ["| | lowest won | middle won | top won | days |", "|---|---|---|---|---|"]
+    for name, c in counts.items():
+        total = sum(c.values())
+        lines.append(f"| {name} | {c['lowest']:,} ({_pct(c['lowest'], total)}) | {c['middle']:,} ({_pct(c['middle'], total)}) "
+                     f"| {c['top']:,} ({_pct(c['top'], total)}) | {total:,} |")
+    return lines
+
+
 def price_ages(days: list[Day]) -> dict[str, list[float]]:
     """Age in hours of each bucket's entry price, for buckets priced at 5c or more and for every priced bucket."""
     out = {"mid 5c or more": [], "every priced bucket": []}
@@ -180,13 +203,8 @@ def report(cfg: dict) -> str | None:
         "Which bucket won on days the old \"closed before the local day ended\" filter used to drop, next to all days. "
         "If the dropped days are mostly \"top\", that filter was removing warm surprises.",
         "",
-        "| | lowest won | middle won | top won | days |",
-        "|---|---|---|---|---|",
+        *_position_rows(ec),
     ]
-    for name, c in ec.items():
-        total = sum(c.values())
-        lines.append(f"| {name} | {c['lowest']:,} ({_pct(c['lowest'], total)}) | {c['middle']:,} ({_pct(c['middle'], total)}) "
-                     f"| {c['top']:,} ({_pct(c['top'], total)}) | {total:,} |")
     lines += ["", f"Closed at or before entry (skipped now): {assemble_skips['closed at or before entry']:,}.", ""]
 
     ages = price_ages(days)
@@ -262,6 +280,12 @@ def report(cfg: dict) -> str | None:
         f"{holes['files']:,} price files on disk; {holes['files with a bucket that has no history']:,} have at least one "
         f"bucket with no history at all ({holes['buckets with no history']:,} buckets). These are cached for good and "
         "never refetched.",
+        "",
+        "Which bucket won on days that have a price file but some bucket without a point at or before entry (holes, "
+        "or a bucket whose history starts after entry), next to all days with a price file. The backtest doesn't score "
+        "these days (they still count as fit history). If they lean toward one end, the skip isn't random.",
+        "",
+        *_position_rows(unpriced_by_winner(days)),
         "",
     ]
     return "\n".join(lines) + "\n"

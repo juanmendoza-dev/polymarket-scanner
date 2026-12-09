@@ -6,6 +6,7 @@ from pathlib import Path
 from pmscan.http import Http
 from pmscan.weather import diagnostics, provenance
 from pmscan.weather.backtest import assemble, brier_rows, common_days, coverage_by_month, place_bets, score_days
+from pmscan.weather.datacheck import price_file_holes
 from pmscan.weather.engines import EcmwfLag24
 from pmscan.weather.events import clean, download_events
 from pmscan.weather.forecasts import MODEL, QuotaExhausted, download_forecasts, entry_time
@@ -95,7 +96,8 @@ def run_rule(cfg: dict, city_days, clean_skips, stations, downloads: dict, now: 
     diag += diagnostics.lag_lines(same, MODEL, lagged.name)
     path = write_summary(Path(cfg["weather"]["backtest_dir"]), bets, bets_4c, rows, funnel, meta,
                          coverage=coverage_by_month(city_days, assembled), missing=missing,
-                         allow_incomplete=allow_incomplete, diagnostics=diag)
+                         holes=price_file_holes(cache, city_days), allow_incomplete=allow_incomplete,
+                         diagnostics=diag)
     return path, headline(bets, bets_4c, missing, allow_incomplete)
 
 

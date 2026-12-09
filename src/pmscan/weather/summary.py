@@ -132,7 +132,7 @@ def _grouped(bets: list[dict], rows: list[dict], key) -> list[str]:
     return out
 
 
-def _data_lines(funnel, coverage, missing) -> list[str]:
+def _data_lines(funnel, coverage, missing, holes=None) -> list[str]:
     lines = [
         "## How much data",
         "",
@@ -148,6 +148,14 @@ def _data_lines(funnel, coverage, missing) -> list[str]:
             "| missing | count |",
             "|---|---|",
             *[f"| {k} | {v:,} |" for k, v in missing.items()],
+            "",
+        ]
+    if holes is not None:
+        lines += [
+            f"Price files with holes (for information; they don't hold back the verdict): "
+            f"{holes.get('files with a bucket that has no history', 0):,} of {holes.get('files', 0):,} price files have "
+            f"at least one bucket with no history at all ({holes.get('buckets with no history', 0):,} buckets). "
+            "They are never refetched; past warm-up those days count as \"no price at entry\".",
             "",
         ]
     if coverage:
@@ -188,7 +196,7 @@ RULE_AND_LIMITS = [
 
 def write_summary(out_dir: Path, bets: list[dict], bets_4c: list[dict], rows: list[dict],
                   funnel: list[tuple[str, int]], meta: dict, *, coverage: list[dict] | None = None,
-                  missing: dict | None = None, allow_incomplete: bool = False,
+                  missing: dict | None = None, holes: dict | None = None, allow_incomplete: bool = False,
                   diagnostics: list[str] | tuple = ()) -> Path:
     """summary.md plus the result CSVs. With data missing (and no allow_incomplete), the verdict and every result
     are held back, and old result CSVs are removed so they can't be mistaken for this run's."""
@@ -211,7 +219,7 @@ def write_summary(out_dir: Path, bets: list[dict], bets_4c: list[dict], rows: li
             "missing downloads. If something stays missing for good, `pmscan backtest --allow-incomplete` shows the "
             "results under a warning.",
             "",
-            *_data_lines(funnel, coverage, missing),
+            *_data_lines(funnel, coverage, missing, holes),
             *RULE_AND_LIMITS,
         ]
         path.write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -252,7 +260,7 @@ def write_summary(out_dir: Path, bets: list[dict], bets_4c: list[dict], rows: li
         "- The 95% range is how far that average could move by luck. If it includes zero, the result could be noise.",
         f"- Brier measures how close the probabilities were to what happened (0 is perfect). Here {better} were closer.",
         "",
-        *_data_lines(funnel, coverage, missing),
+        *_data_lines(funnel, coverage, missing, holes),
         "## By month",
         "",
         "Early markets may have been less competitive, so check whether any profit is only in the early months.",
