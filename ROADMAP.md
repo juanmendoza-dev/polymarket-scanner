@@ -28,6 +28,41 @@ Legend: `[x]` done, `[~]` in progress, `[ ]` not started, `[?]` unknown (needs c
 
 ---
 
+## Done so far
+
+**Scanner (2026-12-07 to 12-08)**
+- [x] Design spec with verified API facts, metric definitions and the roadmap.
+- [x] Implementation plan and the build: Gamma and CLOB clients, pipeline, metrics, filters, classification, report, CLI.
+- [x] First full scan (2026-12-08): about 118,700 markets listed, whole scan about 10 minutes.
+- [x] Tuning after the first run (liquidity prefilter, 5-95c mid band, short-term crypto excluded from the shortlist, recurrence scores). Details in spec section 17.
+- [x] Report fixes: can't widen the scan-time prefilter, flags incomplete scans, CSVs readable in Excel.
+
+**Weather edge test, build (2026-12-07)**
+- [x] Spec (approved) and plan: do free ECMWF forecasts beat daily-high temperature prices?
+- [x] Events download and cache, station lookup, resumable forecast download (one request at a time because of Open-Meteo 429s), entry-time prices.
+- [x] Model (normal around forecast + bias, fitted per city and station), the frozen betting rule, the backtest and its summary with a date-clustered bootstrap and the spec's verdict table.
+- [x] `pmscan check` (tomorrow's markets vs live books, append-only paper log) and `pmscan score`.
+- [x] README section on running the test and reading the verdict.
+
+**Project setup and sync (2026-12-09)**
+- [x] Fixed the GitHub account problem (pushes were going out as the wrong account; `juanmendoza-dev` is now active).
+- [x] `AGENTS.md` (main agent file), `CLAUDE.md` (imports it), `.gitattributes` for Mac/Windows line endings, VS Code workspace file.
+- [x] Mac environment working: `uv sync`, tests green. Documented the macOS hidden `.pth` fix and the school-network block in `AGENTS.md`.
+- [x] `docs/next-steps.md`: checklist for the PC and a fallback-niche template.
+- [x] This roadmap.
+
+**Research and decisions (2026-12-09)**
+- [x] Eligibility research: polymarket.com bars US-located traders; Polymarket US lists far fewer weather cities. Cities unconfirmed (still open in Phase 0).
+- [x] GPU thinking: where it could fit, A100 80GB vs 5090, cost shape. Parked until a baseline verdict (see Side tracks).
+- [x] How a backtest, paper test and small live test fit together, and the gates for trusting a backtest.
+
+**Harness review and fixes (2026-12-09)**
+- [x] Agent 1's blind review: 18 findings, two critical (cost model vs real ask prices; early-close filter that selected on the outcome). `docs/handoff/01-review-findings.md`.
+- [x] Agent 2's fixes, 21 steps in tiers A-C: golden test, independent leak tests (all 15 mutations caught), outcome-dependent filter removed, no-verdict-on-incomplete-data, `pmscan datacheck`, cost curve, placebo, calibration, engine seam. 302 offline tests green; rule and model math untouched. `docs/handoff/03-implementation-summary.md`.
+- [x] Handoff prompt for the next review: `docs/handoff/agent1-prompt.md`.
+
+---
+
 ## Phase 0: Eligibility
 
 - [ ] Confirm which venue you can legally trade on (polymarket.com bars US-located traders; Polymarket US is separate).
@@ -104,6 +139,8 @@ Legend: `[x]` done, `[~]` in progress, `[ ]` not started, `[?]` unknown (needs c
 
 | date | machine | what happened |
 |---|---|---|
+| 2026-12-07 | PC (assumed) | Scanner and weather edge test specs, plans and code built |
+| 2026-12-08 | PC (assumed) | First full scan; tuning from its results |
 | 2026-12-09 | Mac | Set up AGENTS.md, CLAUDE.md, line endings; Mac env verified (219 tests); Agent 1 review (F1-F18); Agent 2 built 21 steps (302 tests); roadmap created |
 
 ## How to keep this useful
