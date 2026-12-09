@@ -144,9 +144,10 @@ Against the prompt's list:
 - **N7 uses X-4, not X-1.** The day that resolves at exactly X's entry is X-4 (`group[-9]`), added to the existing boundary test. X-1 resolving at 18:00 on its own target day would be an early close, which would mix this test up with N11. The test's own count (`resolved_at < entry`) catches N7, and so does the flip check.
 - **N27 compares at `rel=1e-12`, not exactly.** With continuous profits, a date's total is summed in the order its bets arrive, so shuffling changes the last bit of the range even on unmutated code. Unsorted clusters (N27) change it in the second digit.
 - **Step 5 has no °F city.** A °F city alone wouldn't catch N12: no leak test computes probabilities independently, and the before/after comparisons move together under a unit bug. The golden test still catches N12 and N13.
+- **Step 6 touches `commands.py` too.** `run_rule` now computes `price_file_holes(cache, city_days)` and passes it to `write_summary` as `holes=`. That's the only change there; the funnel, `missing_counts` and everything N21 checks are unchanged.
 - **Step 6 refactor.** The position table moved into a `_position_rows` helper in `datacheck.py`, shared by the early-close and unpriced tables. Its output is unchanged, and the existing datacheck test still checks it.
 - **Step 7 skipped.** There's no cache here to read the "seriesSlug differs" line from.
-- Scratch files (`mut.py`, `compare.py`, `before.txt`, `after.txt`, `margins.py`) stayed in the session scratchpad, not the repo. No runner pattern needed updating.
+- Scratch files (`mut.py`, `compare.py`, `before.txt`, `after.txt`, `margins.py`) stayed in the session scratchpad, not the repo. No runner pattern needed updating. The comparator is in the appendix so the check can be repeated.
 
 ## Checklist for the user on the PC
 
@@ -164,3 +165,42 @@ Against the prompt's list:
    Write the numbers in `ROADMAP.md`'s progress log.
 3. Settle U2, U3, U6 and U7.
 4. Tag `harness-v1`, then run `uv run pmscan backtest` once and read the verdict with the cost curve and placebo.
+
+---
+
+## Appendix: comparator
+
+`uv run --frozen python compare.py before.txt after.txt`. It reads two runner outputs and prints each (mutation, target) whose caught/not-caught status changed, plus any pattern misses.
+
+```python
+"""Compare two mutation runs by caught / not caught per (mutation, target). Prints only what changed."""
+import re
+import sys
+
+
+def parse(path):
+    out = {}
+    for line in open(path, encoding="utf-8"):
+        m = re.match(r"\[(\w+)\] (.*)", line.strip())
+        if not m:
+            continue
+        name, rest = m.groups()
+        if "PATTERN MISS" in rest:
+            out[(name, "*")] = "PATTERN MISS"
+            continue
+        for part in rest.split(" | "):
+            target, result = part.split(": ", 1)
+            caught = bool(re.search(r"\b(failed|error|errors)\b", result))
+            out[(name, target)] = "caught" if caught else "not caught"
+    return out
+
+
+before, after = parse(sys.argv[1]), parse(sys.argv[2])
+changed = [(k, before.get(k), after.get(k)) for k in sorted(set(before) | set(after)) if before.get(k) != after.get(k)]
+for (name, target), b, a in changed:
+    print(f"{name:5} {target:7} {b} -> {a}")
+if not changed:
+    print("no changes")
+misses = [k for k, v in after.items() if v == "PATTERN MISS"]
+print(f"pattern misses in after: {misses or 'none'}")
+```
