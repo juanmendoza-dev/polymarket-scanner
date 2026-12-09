@@ -4,24 +4,22 @@ The one place to see where we are. Update it at the end of every work session, o
 
 Legend: `[x]` done, `[~]` in progress, `[ ]` not started, `[?]` unknown (needs checking on the PC).
 
-**Last updated:** 2026-12-09 (Mac)
+**Last updated:** 2026-12-09 (PC)
 
 ---
 
 ## Where we are right now
 
-- Harness fixes are built and reviewed twice. Review 04 said "fix first" for test and Windows reasons only; those fixes are in (`docs/handoff/05-implementation-summary.md`, 312 offline tests green on the Mac).
-- The harness is ready for the PC: tests green there, `datacheck`, the U decisions, then the one backtest run.
-- **Nobody has seen a backtest verdict.** Keep it that way until the unseal step in Phase 3.
-- State of the forecast download and `data/` on the PC: unknown.
+- PC prep is done: 312 tests green on Windows, forecast cache complete, `datacheck` run (numbers under Phase 3).
+- What's left before the one backtest run is yours: look at the datacheck flags, decide U2, U3, U6 and U7, tag.
+- **No backtest verdict was seen in the prep session.** Keep it that way until the unseal step in Phase 3.
+- `data/backtest.log` (4 KB, 2026-12-07 23:52) exists on the PC from before the harness fixes. Not opened; it may contain old results.
 
 ## Next actions (in order)
 
-0. [~] PC prep session prompt written: `docs/handoff/pc-prep-prompt.md` (pytest, finish the download, `datacheck`, stay blind). Not yet run.
-1. [ ] At the PC: `git pull`, `uv sync`, `uv run pytest`. It must be green there (the real test of the Windows and golden-tolerance fixes).
-2. [ ] At the PC: finish the cache download, run `uv run pmscan datacheck`, record the numbers here (list in Phase 3). If "seriesSlug differs" isn't "none", R3's price-file fallback (step 7 in `agent2-prompt.md`) comes first.
-3. [ ] Decide U2, U3, U6, U7 (see Phase 3).
-4. [ ] Tag `harness-v1`, run `pmscan backtest` once.
+1. [ ] Read the three datacheck flags under Phase 3 (resolution sources, flagged station events, unpriced days).
+2. [ ] Decide U2, U3, U6, U7 (see Phase 3).
+3. [ ] Tag `harness-v1`, run `pmscan backtest` once.
 
 ## Blocked / waiting
 
@@ -85,16 +83,26 @@ Legend: `[x]` done, `[~]` in progress, `[ ]` not started, `[?]` unknown (needs c
 - [x] Harness fixes by Agent 2, tiers A-C: `docs/handoff/03-implementation-summary.md`.
 - [x] Independent review of those fixes by Agent 1: `docs/handoff/04-review-findings.md`.
 - [x] Any fixes from that review, by Agent 2: `docs/handoff/05-implementation-summary.md`.
-- [ ] `uv run pytest` green on the PC (Windows).
+- [x] `uv run pytest` green on the PC (Windows): 312 passed, 2026-12-09.
 
 ## Phase 3: Weather edge test, verdict
 
-- [?] Forecast cache complete on the PC (about 12,000 calls; resumable).
-- [ ] `pmscan datacheck` run on the PC; numbers recorded in the log below (early-close days by winning bucket, price-age shares, coverage by month, price files with holes and unpriced days by winning bucket, resolution sources, forecast run used, the "seriesSlug differs" line, and the "station not found" / "no station" / "no single winner" funnel rows).
+- [x] Forecast cache complete on the PC: 11,837 city-days, 11,819 ok, 18 with no run at source, 0 failed (2,013 calls on 2026-12-09). All price files cached.
+- [x] `pmscan datacheck` run on the PC (2026-12-09). Full report: `data/datacheck.md` on the PC.
+  - Not downloaded: 0 forecast runs, 0 price files. Series with no events file: none. "seriesSlug differs": none, so R3 isn't needed.
+  - Funnel: 14,429 raw events, 12,085 city-days. No station 248, station not found 0 (no row), no single winner 3, arch twin 45, buckets not contiguous 2, closed at or before entry 1, no run at source 18. 11,818 with a forecast high; 1,535 of those warm-up; 11,531 fully priced; 264 of the priced with mids outside 0.90-1.10.
+  - Coverage (city-days / forecast ok / prices ok): Apr 1,300/1,271/1,075; May 1,513/1,482/1,404; Jun 1,452/1,405/1,400; Jul 1,517/1,486/1,481; Aug 1,519/1,488/1,486; Sep 1,470/1,439/1,438; Oct 1,519/1,488/1,488; Nov 1,470/1,440/1,440; Dec 325/319/319.
+  - Early closes the old filter dropped (lowest/middle/top bucket won): 2/2/356 of 360 (99% top), against 156/11,088/593 of 11,837 (5% top) for all days.
+  - Price age at entry, median 1.0h. Over 1h/3h/6h: 6.4%/1.8%/0.7% (mid 5c or more, 44,821 buckets); 6.3%/1.7%/0.7% (all 128,519).
+  - Price files with holes: 288 of 11,837 (1,490 buckets).
+  - Forecast run used: primary 11,773, -6h fallback 44, -12h fallback 1.
+  - **Flag 1, resolution sources:** no `nws-cli`, but 48 series changed source. By month (metar/other/wunderground): Apr 0/114/1,186; May 0/128/1,435; Jun 0/120/1,332; Jul 0/124/1,393; Aug 0/493/1,026; Sep 0/1,440/30; Oct 432/1,065/22; Nov 1,440/30/0; Dec 319/6/0. Typical series: wunderground Apr-Aug, "other" Aug-Oct, metar Oct-Dec. What "other" is hasn't been checked.
+  - **Flag 2, stations:** most series have 60-61 events whose text doesn't contain the station code, about the same as their count of "other"-source events (overlap not checked). Denver moved KBKF to KDEN on 10-23; Paris LFPG to LFPB on 04-19; Taipei RCTP to RCSS on 04-05. Hong Kong has no station (249 events).
+  - **Flag 3, unpriced days aren't random:** 287 days with no price at entry won lowest/middle/top 6/231/50 (17% top), against 155/11,070/593 (5% top) for all days with a price file. The backtest doesn't score them.
 - [ ] Decisions made before unsealing:
   - [ ] U2: should the verdict use the week-block range, and a minimum sample?
   - [ ] U3: which dates are reserved as a holdout?
-  - [ ] U6: switch NWS CLI events to standard-time days, if `datacheck` finds any?
+  - [ ] U6: switch NWS CLI events to standard-time days, if `datacheck` finds any? (It found no `nws-cli` events.)
   - [ ] U7: tradeable city list written down (Phase 0).
   - Later, not blocking: U1 (price-aware v2 rule), U4 (extra downloads), U5 (model v2 ideas).
 - [ ] Tag the commit (`harness-v1`).
@@ -166,6 +174,7 @@ Legend: `[x]` done, `[~]` in progress, `[ ]` not started, `[?]` unknown (needs c
 | 2026-12-08 | PC (assumed) | First full scan; tuning from its results |
 | 2026-12-09 | Mac | Set up AGENTS.md, CLAUDE.md, line endings; Mac env verified (219 tests); Agent 1 review (F1-F18); Agent 2 built 21 steps (302 tests); roadmap created |
 | 2026-12-09 | Mac | Agent 1 review 04 (R1-R9, fix first for test reasons); Agent 2 fixed R1, R2, R4, R5, R6, R8 (312 tests). Mutation check: only the intended changes; frozen files and golden JSON unchanged. No cache on the Mac, so datacheck and R3 wait for the PC |
+| 2026-12-09 | PC | Blind prep session: pytest green on Windows (312). Cache started at 9,953 forecast files; download finished (2,013 calls, exit 0). datacheck run, numbers under Phase 3. No backtest, verdict not seen |
 
 ## How to keep this useful
 
