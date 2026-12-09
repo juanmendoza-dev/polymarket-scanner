@@ -57,6 +57,22 @@ def brier(rows: list[dict]) -> tuple[float, float]:
     return float(ours), float(market)
 
 
+INCOMPLETE = "Incomplete data, no verdict"
+RESULT_FILES = ("bets.csv", "bets_4c.csv", "buckets.csv")
+
+
+def is_incomplete(missing: dict | None) -> bool:
+    return bool(missing) and any(missing.values())
+
+
+def headline(bets: list[dict], bets_4c: list[dict], missing: dict | None = None, allow_incomplete: bool = False) -> str:
+    """The verdict, or INCOMPLETE when data is missing (unless allow_incomplete)."""
+    if is_incomplete(missing) and not allow_incomplete:
+        return INCOMPLETE
+    lo, _ = bootstrap_range(bets)
+    return verdict(stats(bets)["profit"], lo, stats(bets_4c)["profit"])
+
+
 def verdict(profit: float, lo: float, profit_4c: float) -> str:
     """Spec table: range above zero and positive at 4c -> Promising; profit positive otherwise -> Unclear;
     profit zero or negative (including no bets) -> Dead."""
@@ -94,22 +110,102 @@ def _grouped(bets: list[dict], rows: list[dict], key) -> list[str]:
     return out
 
 
+def _data_lines(funnel, coverage, missing) -> list[str]:
+    lines = [
+        "## How much data",
+        "",
+        "| step | city-days |",
+        "|---|---|",
+        *[f"| {label} | {n:,} |" for label, n in funnel],
+        "",
+    ]
+    if missing is not None:
+        lines += [
+            "Missing from the cache (any of these above zero means no verdict, unless `--allow-incomplete`):",
+            "",
+            "| missing | count |",
+            "|---|---|",
+            *[f"| {k} | {v:,} |" for k, v in missing.items()],
+            "",
+        ]
+    if coverage:
+        lines += [
+            "Coverage by target month. Forecasts download oldest first, so a partial cache loses the latest months.",
+            "",
+            "| month | city-days | forecast ok | prices ok |",
+            "|---|---|---|---|",
+            *[f"| {r['month']} | {r['city_days']:,} | {r['forecast_ok']:,} | {r['prices_ok']:,} |" for r in coverage],
+            "",
+        ]
+    return lines
+
+
+RULE_AND_LIMITS = [
+    "## The rule (fixed before any results)",
+    "",
+    "- Entry 18:00 city-local the day before. Forecast: latest ECMWF IFS 0.25 run started 8h+ before entry "
+    "(6h/12h earlier run if missing). Daily high = max hourly temperature over the local day.",
+    f"- True high ~ normal(forecast + bias, sigma). Bias and sigma fitted per city and station by maximum likelihood "
+    f"on which bucket won, only days resolved before entry, at least {MIN_PAST_DAYS} of them. Sigma floor 0.5 °C.",
+    "- Price: last hourly point at or before entry (a mid). City-day skipped if bucket mids sum outside 0.90-1.10, "
+    "or if its market had already closed at entry.",
+    f"- Cost: mid + {ADDED_COST * 100:.0f}c + taker fee (rate 0.01) at that price. Bet the one bucket with the "
+    f"largest probability minus cost if that is at least {MIN_EDGE * 100:.0f}c and the mid is 5-95c. ${STAKE:.0f} stake.",
+    "- Market accuracy uses mids scaled to sum to 1. The range resamples whole dates 10,000 times (seed 0).",
+    "",
+    "## Limits",
+    "",
+    "- Past prices are hourly mids, not prices you could have bought at, and past depth is unknown. "
+    "Only `pmscan check` against live books tests that.",
+    "- About eight months (April to December 2026), so no winter test.",
+    "- A backtest profit is not money that would have been made.",
+    "- Open-Meteo's free tier is for non-commercial use. Recheck its terms before trading on it.",
+    "",
+]
+
+
 def write_summary(out_dir: Path, bets: list[dict], bets_4c: list[dict], rows: list[dict],
-                  funnel: list[tuple[str, int]], meta: dict) -> Path:
+                  funnel: list[tuple[str, int]], meta: dict, *, coverage: list[dict] | None = None,
+                  missing: dict | None = None, allow_incomplete: bool = False,
+                  diagnostics: list[str] | tuple = ()) -> Path:
+    """summary.md plus the result CSVs. With data missing (and no allow_incomplete), the verdict and every result
+    are held back, and old result CSVs are removed so they can't be mistaken for this run's."""
     out_dir.mkdir(parents=True, exist_ok=True)
+    path = out_dir / "summary.md"
+    v = headline(bets, bets_4c, missing, allow_incomplete)
+    dates = sorted({r["target"] for r in rows})
+    span = f"{dates[0]} to {dates[-1]}" if dates else "none"
+    lines = ["# Weather edge test: backtest", "", f"Generated {meta.get('generated', '')}. Test days: {span} ({len(dates)} dates).", ""]
+
+    if v == INCOMPLETE:
+        lines += [
+            f"## Verdict: **{INCOMPLETE}**",
+            "",
+            "Some data the rule needs isn't in the cache, so this isn't the sample the rule was fixed for. Results "
+            "are held back so a partial sample can't be read as the answer. Rerun `pmscan backtest` to retry the "
+            "missing downloads. If something stays missing for good, `pmscan backtest --allow-incomplete` shows the "
+            "results under a warning.",
+            "",
+            *_data_lines(funnel, coverage, missing),
+            *RULE_AND_LIMITS,
+        ]
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        for name in RESULT_FILES:
+            (out_dir / name).unlink(missing_ok=True)
+        return path
+
     s, s4 = stats(bets), stats(bets_4c)
     lo, hi = bootstrap_range(bets)
     ours, market = brier(rows)
-    v = verdict(s["profit"], lo, s4["profit"])
-    dates = sorted({r["target"] for r in rows})
-    span = f"{dates[0]} to {dates[-1]}" if dates else "none"
     better = "ours" if ours < market else "the market's"
-
-    lines = [
-        "# Weather edge test: backtest",
-        "",
-        f"Generated {meta.get('generated', '')}. Test days: {span} ({len(dates)} dates).",
-        "",
+    if is_incomplete(missing):
+        counts = ", ".join(f"{k} {n:,}" for k, n in missing.items() if n)
+        lines += [
+            f"> **Warning: incomplete data ({counts}).** Shown because of `--allow-incomplete`. This is not the "
+            "sample the rule was fixed for; the latest months are the most likely to be missing.",
+            "",
+        ]
+    lines += [
         f"## Verdict: **{v}**",
         "",
         MEANING[v],
@@ -129,12 +225,7 @@ def write_summary(out_dir: Path, bets: list[dict], bets_4c: list[dict], rows: li
         "- The 95% range is how far that average could move by luck. If it includes zero, the result could be noise.",
         f"- Brier measures how close the probabilities were to what happened (0 is perfect). Here {better} were closer.",
         "",
-        "## How much data",
-        "",
-        "| step | city-days |",
-        "|---|---|",
-        *[f"| {label} | {n:,} |" for label, n in funnel],
-        "",
+        *_data_lines(funnel, coverage, missing),
         "## By month",
         "",
         "Early markets may have been less competitive, so check whether any profit is only in the early months.",
@@ -145,32 +236,17 @@ def write_summary(out_dir: Path, bets: list[dict], bets_4c: list[dict], rows: li
         "",
         "## By city",
         "",
+        "Descriptive only: with about 50 cities, a few will look good or bad by chance.",
+        "",
         "| series | bets | win rate | profit | profit/bet | Brier ours | Brier market |",
         "|---|---|---|---|---|---|---|",
         *_grouped(bets, rows, lambda r: r["series"]),
         "",
-        "## The rule (fixed before any results)",
-        "",
-        "- Entry 18:00 city-local the day before. Forecast: latest ECMWF IFS 0.25 run started 8h+ before entry "
-        "(6h/12h earlier run if missing). Daily high = max hourly temperature over the local day.",
-        f"- True high ~ normal(forecast + bias, sigma). Bias and sigma fitted per city and station by maximum likelihood "
-        f"on which bucket won, only days resolved before entry, at least {MIN_PAST_DAYS} of them. Sigma floor 0.5 °C.",
-        "- Price: last hourly point at or before entry (a mid). City-day skipped if bucket mids sum outside 0.90-1.10.",
-        f"- Cost: mid + {ADDED_COST * 100:.0f}c + taker fee (rate 0.01) at that price. Bet the one bucket with the "
-        f"largest probability minus cost if that is at least {MIN_EDGE * 100:.0f}c and the mid is 5-95c. ${STAKE:.0f} stake.",
-        "- Market accuracy uses mids scaled to sum to 1. The range resamples whole dates 10,000 times (seed 0).",
-        "",
-        "## Limits",
-        "",
-        "- Past prices are hourly mids, not prices you could have bought at, and past depth is unknown. "
-        "Only `pmscan check` against live books tests that.",
-        "- About eight months (April to December 2026), so no winter test.",
-        "- A backtest profit is not money that would have been made.",
-        "- Open-Meteo's free tier is for non-commercial use. Recheck its terms before trading on it.",
-        "",
-        "Files: `bets.csv`, `bets_4c.csv`, `buckets.csv` in this folder.",
+        *RULE_AND_LIMITS,
     ]
-    path = out_dir / "summary.md"
+    if diagnostics:
+        lines += ["## Diagnostics (not part of the verdict)", "", *diagnostics, ""]
+    lines += ["Files: `bets.csv`, `bets_4c.csv`, `buckets.csv` in this folder."]
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     pd.DataFrame(bets).to_csv(out_dir / "bets.csv", index=False, encoding="utf-8-sig")
     pd.DataFrame(bets_4c).to_csv(out_dir / "bets_4c.csv", index=False, encoding="utf-8-sig")

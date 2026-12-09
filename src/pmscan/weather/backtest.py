@@ -12,7 +12,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from pmscan.weather.events import CityDay
-from pmscan.weather.forecasts import daily_high, entry_time, load_forecast
+from pmscan.weather.forecasts import daily_high, entry_time, forecast_status, load_forecast
 from pmscan.weather.model import bucket_probs, fit, to_c
 from pmscan.weather.prices import load_prices
 from pmscan.weather.rule import MIN_PAST_DAYS, choose, cost_per_share, settle, sum_ok
@@ -63,7 +63,8 @@ def assemble(city_days: list[CityDay], stations: dict[str, Station], cache_dir: 
             continue
         got = load_forecast(cache_dir, st.code, entry)
         if got is None:
-            skips["no forecast"] += 1
+            status = forecast_status(cache_dir, st.code, entry)
+            skips["forecast not downloaded" if status == "not downloaded" else "no run at source"] += 1
             continue
         run, fc = got
         high = daily_high(fc, cd.target, st.tz)
@@ -99,8 +100,11 @@ def score_days(days: list[Day]) -> tuple[list[Scored], Counter]:
         if len(past) < MIN_PAST_DAYS:
             skips["warm-up"] += 1
             continue
-        if d.mids is None or None in d.mids:
-            skips["no price"] += 1
+        if d.mids is None:
+            skips["prices not downloaded"] += 1
+            continue
+        if None in d.mids:
+            skips["no price at entry"] += 1
             continue
         if not sum_ok(d.mids):
             skips["price sum off"] += 1
@@ -141,6 +145,18 @@ def place_bets(scored: list[Scored], added: float) -> list[dict]:
             }
         )
     return bets
+
+
+def coverage_by_month(city_days: list[CityDay], days: list[Day]) -> list[dict]:
+    """Per target month: city-days, how many got a forecast high, and how many have every bucket priced at entry."""
+    rows: dict[str, dict] = defaultdict(lambda: {"city_days": 0, "forecast_ok": 0, "prices_ok": 0})
+    for cd in city_days:
+        rows[str(cd.target)[:7]]["city_days"] += 1
+    for d in days:
+        r = rows[str(d.cd.target)[:7]]
+        r["forecast_ok"] += 1
+        r["prices_ok"] += d.mids is not None and None not in d.mids
+    return [{"month": m, **rows[m]} for m in sorted(rows)]
 
 
 def brier_rows(scored: list[Scored]) -> list[dict]:

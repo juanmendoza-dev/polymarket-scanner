@@ -13,7 +13,7 @@ from scipy.special import ndtr
 from pmscan.rawio import read_json, write_json_atomic
 from pmscan.weather.backtest import assemble, brier_rows, place_bets, score_days
 from pmscan.weather.events import Bucket, CityDay
-from pmscan.weather.forecasts import candidate_runs, entry_time, run_path
+from pmscan.weather.forecasts import candidate_runs, entry_time, forecast_status, load_forecast, run_path
 from pmscan.weather.stations import Station
 
 UTC = timezone.utc
@@ -178,15 +178,46 @@ def test_assemble_skip_reasons(tmp_path):
     fc = _hourly(run, 20.0)
     fc["temperature_2m"][30] = None  # run is 12Z the day before, so hour 30 = 13:00 local on the target day
     write_json_atomic(run_path(cache, "KAAA", run), fc)
-    assembled, skips = assemble([no_station, unknown, early_close, no_fc, days[3], days[4]], STATIONS, cache)
+    no_run = days[0]  # all three allowed runs cached as unavailable at the source
+    for r in candidate_runs(entry_time(no_run.target, "America/Chicago")):
+        write_json_atomic(run_path(cache, "KAAA", r), {"unavailable": "not available"})
+    days_in = [no_station, unknown, early_close, no_fc, no_run, days[3], days[4]]
+    assembled, skips = assemble(days_in, STATIONS, cache)
     assert [d.cd.slug for d in assembled] == [days[4].slug]
     assert skips == {
         "no station": 1,
         "station not found": 1,
         "closed at or before entry": 1,
-        "no forecast": 1,
+        "forecast not downloaded": 1,
+        "no run at source": 1,
         "forecast incomplete": 1,
     }
+
+
+def test_forecast_status_agrees_with_load_forecast(tmp_path):
+    entry = datetime(2026, 6, 30, 23, tzinfo=UTC)
+    first, second, third = candidate_runs(entry)
+    cases = {
+        "nothing cached": [],
+        "first ok": [(first, True)],
+        "first missing at source, second ok": [(first, False), (second, True)],
+        "first missing at source, second not downloaded": [(first, False)],
+        "all missing at source": [(first, False), (second, False), (third, False)],
+    }
+    want = {
+        "nothing cached": "not downloaded",
+        "first ok": "ok",
+        "first missing at source, second ok": "ok",
+        "first missing at source, second not downloaded": "not downloaded",
+        "all missing at source": "unavailable at source",
+    }
+    for name, files in cases.items():
+        cache = tmp_path / name
+        for run, has_data in files:
+            write_json_atomic(run_path(cache, "KAAA", run), _hourly(run, 1.0) if has_data else {"unavailable": "x"})
+        status = forecast_status(cache, "KAAA", entry)
+        assert status == want[name], name
+        assert (load_forecast(cache, "KAAA", entry) is not None) == (status == "ok"), name
 
 
 def test_day_that_closed_during_its_target_day_is_kept(tmp_path):
@@ -227,8 +258,21 @@ def test_price_problems_are_skipped(tmp_path):
     assembled, _ = assemble(days, STATIONS, cache)
     scored, skips = score_days(assembled)
     assert skips["price sum off"] == 1
-    assert skips["no price"] == 1
+    assert skips["prices not downloaded"] == 1
     assert len(scored) == 1
+
+
+def test_bucket_without_a_price_at_entry_is_its_own_skip(tmp_path):
+    cache = tmp_path / "cache"
+    days = build(cache, ["KAAA"] * 33)
+    path = cache / "prices" / "s" / f"{days[32].target}.json"
+    body = read_json(path)
+    first = days[32].buckets[0].yes_token
+    body["history"][first] = [pt for pt in body["history"][first] if pt["t"] > body["entry_ts"]]
+    write_json_atomic(path, body)
+    scored, skips = score_days(assemble(days, STATIONS, cache)[0])
+    assert skips["no price at entry"] == 1 and skips["prices not downloaded"] == 0
+    assert [s.day.cd.slug for s in scored] == [days[31].slug]
 
 
 def test_brier_rows_cover_every_bucket(world):

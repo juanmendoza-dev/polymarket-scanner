@@ -105,3 +105,59 @@ async def test_backtest_writes_summary_and_reruns_offline(tmp_path):
         n = len(calls)
         await commands.backtest(cfg, http, NOW, refresh_events=False, max_forecast_calls=None)
     assert len(calls) == n  # everything came from the cache
+
+
+def _offline_world(tmp_path, n=40):
+    """test_backtest's synthetic world, run through commands.run_rule with no network at all."""
+    from test_backtest import STATIONS, build
+
+    cfg = weather_cfg(tmp_path)
+    cache = tmp_path / "cache"
+    days = build(cache, ["KAAA"] * n)
+    return cfg, cache, days, STATIONS
+
+
+VERDICT_WORDS = ("Promising", "Unclear", "Dead")
+
+
+def test_complete_cache_gives_a_verdict(tmp_path):
+    cfg, _, days, stations = _offline_world(tmp_path)
+    path, v = commands.run_rule(cfg, days, {}, stations, {"forecasts": {}, "prices": {}}, NOW)
+    text = path.read_text(encoding="utf-8")
+    assert v in VERDICT_WORDS
+    assert f"## Verdict: **{v}**" in text
+    assert "| forecast runs not downloaded | 0 |" in text
+    assert "| 2026-06 | 30 | 30 | 30 |" in text  # coverage by month
+    assert (tmp_path / "backtest" / "bets.csv").exists()
+
+
+def test_missing_forecast_file_means_no_verdict(tmp_path):
+    cfg, cache, days, stations = _offline_world(tmp_path)
+    commands.run_rule(cfg, days, {}, stations, {}, NOW)  # a complete run first leaves result files behind
+    entry = entry_time(days[35].target, "America/Chicago")
+    run_path(cache, "KAAA", candidate_runs(entry)[0]).unlink()
+    path, v = commands.run_rule(cfg, days, {}, stations, {}, NOW)
+    text = path.read_text(encoding="utf-8")
+    assert v == "Incomplete data, no verdict"
+    assert "Incomplete data" in text
+    assert not any(w in text for w in VERDICT_WORDS)
+    assert "| forecast runs not downloaded | 1 |" in text
+    assert "profit per bet" not in text and "## By month" not in text and "Brier" not in text  # no results at all
+    assert not (tmp_path / "backtest" / "bets.csv").exists()  # stale results removed
+
+
+def test_allow_incomplete_shows_the_verdict_under_a_warning(tmp_path):
+    cfg, cache, days, stations = _offline_world(tmp_path)
+    (cache / "prices" / "s" / f"{days[35].target}.json").unlink()
+    path, v = commands.run_rule(cfg, days, {}, stations, {}, NOW, allow_incomplete=True)
+    text = path.read_text(encoding="utf-8")
+    assert v in VERDICT_WORDS
+    assert "Warning: incomplete data (price files not downloaded 1)" in text
+    assert text.index("Warning: incomplete data") < text.index(f"## Verdict: **{v}**")
+
+
+def test_failed_downloads_mean_no_verdict(tmp_path):
+    cfg, _, days, stations = _offline_world(tmp_path)
+    path, v = commands.run_rule(cfg, days, {}, stations, {"forecasts": {"failed": 2}, "prices": {}}, NOW)
+    assert v == "Incomplete data, no verdict"
+    assert "| forecast downloads failed | 2 |" in path.read_text(encoding="utf-8")

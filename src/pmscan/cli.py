@@ -19,7 +19,9 @@ async def _backtest(cfg: dict, args) -> int:
             if args.download_only:
                 got = await commands.download(cfg, http, now, args.refresh_events, args.max_forecast_calls)
             else:
-                path, verdict = await commands.backtest(cfg, http, now, args.refresh_events, args.max_forecast_calls)
+                path, verdict = await commands.backtest(
+                    cfg, http, now, args.refresh_events, args.max_forecast_calls, args.allow_incomplete
+                )
         except QuotaExhausted as e:
             print(f"stopped: {e}")
             print("Everything downloaded so far is cached. rerun after the limit resets and it resumes.")
@@ -84,6 +86,8 @@ def main(argv: list[str] | None = None) -> int:
     bt.add_argument("--download-only", action="store_true", help="fill the cache and stop")
     bt.add_argument("--refresh-events", action="store_true", help="re-list closed events to pick up new days")
     bt.add_argument("--max-forecast-calls", type=int, default=None, help="stop after this many Open-Meteo calls")
+    bt.add_argument("--allow-incomplete", action="store_true",
+                    help="show results even if some downloads are missing (under a warning)")
 
     chk = sub.add_parser("check", help="weather: tomorrow's markets vs live books, log paper picks")
     chk.add_argument("--config", default="config.toml")

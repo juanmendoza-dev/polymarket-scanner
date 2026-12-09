@@ -64,13 +64,19 @@ def test_backtest_quota_is_a_clean_stop(monkeypatch, capsys):
 def test_backtest_prints_verdict(monkeypatch, capsys, tmp_path):
     from pmscan.weather import commands
 
-    async def fake_backtest(cfg, http, now, refresh_events, max_forecast_calls):
+    seen = {}
+
+    async def fake_backtest(cfg, http, now, refresh_events, max_forecast_calls, allow_incomplete):
+        seen["allow_incomplete"] = allow_incomplete
         return tmp_path / "summary.md", "Unclear"
 
     monkeypatch.setattr(commands, "backtest", fake_backtest)
     assert cli.main(["backtest"]) == 0
     out = capsys.readouterr().out
     assert "verdict: Unclear" in out and "summary.md" in out
+    assert seen["allow_incomplete"] is False
+    assert cli.main(["backtest", "--allow-incomplete"]) == 0
+    assert seen["allow_incomplete"] is True
 
 
 def test_check_logs_picks(monkeypatch, capsys):

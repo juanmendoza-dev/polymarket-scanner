@@ -67,16 +67,27 @@ def daily_high(fc: dict, target: date, tz: str) -> float | None:
     return max(values)
 
 
-def load_forecast(cache_dir: Path, station: str, entry: datetime) -> tuple[datetime, dict] | None:
-    """Offline: the first allowed run that is cached with data. None if a needed run isn't downloaded."""
+def _lookup(cache_dir: Path, station: str, entry: datetime) -> tuple[str, datetime | None, dict | None]:
     for run in candidate_runs(entry):
         path = run_path(cache_dir, station, run)
         if not path.exists():
-            return None
+            return "not downloaded", None, None
         body = read_json(path)
         if "unavailable" not in body:
-            return run, body
-    return None
+            return "ok", run, body
+    return "unavailable at source", None, None
+
+
+def load_forecast(cache_dir: Path, station: str, entry: datetime) -> tuple[datetime, dict] | None:
+    """Offline: the first allowed run that is cached with data. None if a needed run isn't downloaded."""
+    status, run, body = _lookup(cache_dir, station, entry)
+    return (run, body) if status == "ok" else None
+
+
+def forecast_status(cache_dir: Path, station: str, entry: datetime) -> str:
+    """Why load_forecast did or didn't find a run: "ok", "not downloaded" (a run it needed to look at isn't in
+    the cache) or "unavailable at source" (all allowed runs are cached as missing at Open-Meteo)."""
+    return _lookup(cache_dir, station, entry)[0]
 
 
 async def _fetch(http: Http, st: Station, run: datetime) -> dict:
