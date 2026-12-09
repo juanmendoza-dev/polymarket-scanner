@@ -2,6 +2,7 @@
 
 What a city-day may use: the forecast run picked by candidate_runs (started 8h+ before entry), prices at or
 before entry, and the forecasts + winners of days in the same series and station resolved before entry.
+A city-day whose market had already closed at entry is skipped: an 18:00 trader couldn't have bet it.
 """
 
 from collections import Counter, defaultdict
@@ -40,6 +41,9 @@ class Scored:
 
 
 def _day_end(cd: CityDay, tz: str) -> datetime:
+    """Local midnight after the target day. The old "closed before day ended" filter compared resolved_at with
+    this; it was dropped because it selected on the outcome (see the 2026-12 amendment in the plan). Kept for
+    datacheck, which counts what that filter used to drop."""
     return datetime.combine(cd.target + timedelta(days=1), time(0), tzinfo=ZoneInfo(tz)).astimezone(UTC)
 
 
@@ -53,10 +57,10 @@ def assemble(city_days: list[CityDay], stations: dict[str, Station], cache_dir: 
         if st is None:
             skips["station not found"] += 1
             continue
-        if cd.resolved_at is not None and cd.resolved_at < _day_end(cd, st.tz):
-            skips["closed before day ended"] += 1
-            continue
         entry = entry_time(cd.target, st.tz)
+        if cd.resolved_at is not None and cd.resolved_at <= entry:
+            skips["closed at or before entry"] += 1
+            continue
         got = load_forecast(cache_dir, st.code, entry)
         if got is None:
             skips["no forecast"] += 1

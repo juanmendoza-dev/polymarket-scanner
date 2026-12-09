@@ -171,7 +171,7 @@ def test_assemble_skip_reasons(tmp_path):
     days = build(cache, ["KAAA"] * 5)
     no_station = replace(days[0], station=None, slug="a")
     unknown = replace(days[0], station="ZZZZ", slug="b")
-    early_close = replace(days[1], resolved_at=_day_end(days[1].target, "America/Chicago") - timedelta(hours=1))
+    early_close = replace(days[1], resolved_at=entry_time(days[1].target, "America/Chicago") - timedelta(hours=1))
     no_fc = replace(days[2], station="KBBB")
     entry = entry_time(days[3].target, "America/Chicago")
     run = candidate_runs(entry)[0]
@@ -183,10 +183,39 @@ def test_assemble_skip_reasons(tmp_path):
     assert skips == {
         "no station": 1,
         "station not found": 1,
-        "closed before day ended": 1,
+        "closed at or before entry": 1,
         "no forecast": 1,
         "forecast incomplete": 1,
     }
+
+
+def test_day_that_closed_during_its_target_day_is_kept(tmp_path):
+    """The old "closed before day ended" filter dropped these, and they are mostly days the top bucket won
+    (all buckets settle once the high passes the top edge). A trader at 18:00 the day before couldn't know."""
+    cache = tmp_path / "cache"
+    days = build(cache, ["KAAA"] * 40)
+    k = 35
+    closed_at = datetime.combine(days[k].target, time(15), tzinfo=ZoneInfo("America/Chicago")).astimezone(UTC)
+    early = replace(days[k], buckets=_buckets("s", days[k].target, 40.0), resolved_at=closed_at)
+    days[k] = early
+    assembled, skips = assemble(days, STATIONS, cache)
+    scored, _ = score_days(assembled)
+    by_slug = {s.day.cd.slug: s for s in scored}
+    assert early.slug in by_slug  # still a test day
+    assert sum(skips.values()) == 0
+    # and it is history for the next day, whose entry (18:00 local on the same date) comes after 15:00
+    assert by_slug[days[k + 1].slug].n_past == by_slug[early.slug].n_past + 2
+
+
+def test_day_closed_at_or_before_its_own_entry_is_skipped(tmp_path):
+    cache = tmp_path / "cache"
+    days = build(cache, ["KAAA"] * 3)
+    entry = entry_time(days[1].target, "America/Chicago")
+    at_entry = replace(days[1], resolved_at=entry)
+    just_after = replace(days[2], resolved_at=entry_time(days[2].target, "America/Chicago") + timedelta(seconds=1))
+    assembled, skips = assemble([days[0], at_entry, just_after], STATIONS, cache)
+    assert [d.cd.slug for d in assembled] == [days[0].slug, days[2].slug]
+    assert skips == {"closed at or before entry": 1}
 
 
 def test_price_problems_are_skipped(tmp_path):

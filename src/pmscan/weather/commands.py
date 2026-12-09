@@ -42,7 +42,7 @@ async def download(cfg: dict, http: Http, now: datetime, refresh_events: bool, m
     }
 
 
-ASSEMBLE_STEPS = ["no station", "station not found", "closed before day ended", "no forecast", "forecast incomplete"]
+ASSEMBLE_STEPS = ["no station", "station not found", "closed at or before entry", "no forecast", "forecast incomplete"]
 SCORE_STEPS = ["warm-up", "no price", "price sum off"]
 
 

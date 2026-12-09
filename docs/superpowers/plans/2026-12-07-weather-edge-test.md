@@ -36,6 +36,8 @@
 - **Event cleaning:** drop `arch-` twins when a non-`arch-` event exists for the same series+date (still ambiguous → skip); drop events whose resolved-at is before the end of the target local day; need exactly one `["1","0"]` winner (via `outcomes` index of "Yes").
 - **Live check horizon:** events whose target date is tomorrow in the city's local time. Comparable = within 60 min of 18:00 local.
 
+**Amendment 2026-12 (before any results were read).** The event-cleaning filter "drop events whose resolved-at is before the end of the target local day" used hindsight. Polymarket settles every bucket once the high passes the top bucket's edge, so whole events close early mostly on days the top bucket won, and the filter dropped those days from both the test and every later fit. It is replaced by "skip city-days whose market had closed at or before entry" (a trader at 18:00 couldn't bet those). `resolved_at` stays the time a day becomes usable for fits. The rule itself (entry, run, model, cost, pick) is unchanged. See `docs/handoff/01-review-findings.md` F2.
+
 ## Review Focus
 
 1. Open-Meteo daily quota (10k/day, 5k/h) runs out mid-download → stop cleanly, keep everything cached, rerun resumes. Test: 429 "Daily" stops without losing files.
