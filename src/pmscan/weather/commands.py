@@ -4,7 +4,7 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 
 from pmscan.http import Http
-from pmscan.weather import diagnostics
+from pmscan.weather import diagnostics, provenance
 from pmscan.weather.backtest import assemble, brier_rows, common_days, coverage_by_month, place_bets, score_days
 from pmscan.weather.engines import EcmwfLag24
 from pmscan.weather.events import clean, download_events
@@ -83,7 +83,8 @@ def run_rule(cfg: dict, city_days, clean_skips, stations, downloads: dict, now: 
     funnel += [("test days (priced, after warm-up)", len(scored)), (f"bets at {ADDED_COST * 100:.0f}c added cost", len(bets))]
 
     missing = missing_counts(assemble_skips, assembled, downloads)
-    meta = {"generated": now.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")}
+    meta = {"generated": now.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
+            "provenance": provenance.stamp(scored, MODEL)}
     diag = diagnostics.cost_lines(scored, bets, diagnostics.spread_by_band(*saved_books(cache)))
     diag += diagnostics.score_lines(rows)
     diag += diagnostics.fit_lines(scored, bets, rows)

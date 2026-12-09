@@ -198,6 +198,8 @@ def write_summary(out_dir: Path, bets: list[dict], bets_4c: list[dict], rows: li
     dates = sorted({r["target"] for r in rows})
     span = f"{dates[0]} to {dates[-1]}" if dates else "none"
     lines = ["# Weather edge test: backtest", "", f"Generated {meta.get('generated', '')}. Test days: {span} ({len(dates)} dates).", ""]
+    if meta.get("provenance"):
+        lines += [*meta["provenance"], ""]
 
     if v == INCOMPLETE:
         lines += [
