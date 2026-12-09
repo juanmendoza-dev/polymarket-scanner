@@ -117,3 +117,17 @@ def test_benjamini_hochberg():
 
 def test_git_state_outside_a_repo(tmp_path):
     assert git_state(tmp_path) == (None, None)
+
+
+def test_newest_line_edits_are_not_detectable(tmp_path):
+    """Documents the limit stated in the module docstring: the chain can't see a change to the last line."""
+    path = tmp_path / "trials.jsonl"
+    reg = TrialRegistry(path)
+    for h in ("H2", "H3"):
+        add(reg, hypothesis=h)
+    lines = path.read_text(encoding="utf-8").splitlines()
+    rec = json.loads(lines[-1])
+    rec["headline"]["profit"] = 99.0
+    lines[-1] = json.dumps(rec, sort_keys=True)
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    assert reg.verify() == 2

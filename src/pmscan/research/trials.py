@@ -2,8 +2,9 @@
 
 Testing many variants on the same data guarantees some look good by luck. The registry makes the number of tries
 visible, so the significance bar can rise with it. The only way to write through this API is `append`. Each line
-carries the hash of the line before it, so an edit to an old line (by hand or by another tool) is detected and the
-next append refuses to run.
+carries the hash of the line before it, so editing, deleting or reordering earlier lines (by hand or by another tool)
+is detected and the next append refuses to run. Changing or dropping the newest lines can't be seen from the file
+alone; keeping a copy of the log (or committing its last line's hash) somewhere else is what covers that.
 """
 
 import hashlib
@@ -71,7 +72,7 @@ class TrialRegistry:
             raise RegistryError(f"split must be one of {SPLITS}, got {split!r}")
         n = self.verify()
         lines = self._lines()
-        commit, dirty = git_state()
+        commit, dirty = git_state(Path(__file__).resolve().parent)  # the repo of the code that ran
         rec = {
             "trial_id": f"T{n + 1:05d}",
             "hypothesis": hypothesis,
