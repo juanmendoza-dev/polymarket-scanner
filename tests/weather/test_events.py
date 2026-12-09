@@ -15,6 +15,7 @@ from pmscan.weather.events import (
     download_events,
     parse_event,
     parse_label,
+    resolution_source,
     station_from_text,
     station_table,
 )
@@ -231,3 +232,14 @@ def test_station_table_flags_a_misparsed_code():
     assert by_series["chicago-daily-weather"] == {"series": "chicago-daily-weather", "station": "KORD",
                                                   "first": "2026-11-16", "last": "2026-11-16", "events": 1, "flagged": 0}
     assert by_series["london-daily-weather"]["flagged"] == 0
+
+
+def test_resolution_source():
+    assert resolution_source(CHICAGO) == "metar"
+    assert resolution_source(LONDON) == "wunderground"
+    cli = {"resolutionSource": "https://forecast.weather.gov/product.php?site=LOT&product=CLI&issuedby=ORD",
+           "description": "", "markets": []}
+    assert resolution_source(cli) == "nws-cli"
+    assert resolution_source({"resolutionSource": "", "description": "per the METAR reports", "markets": []}) == "metar"
+    assert resolution_source({"resolutionSource": "https://example.com", "description": "", "markets": []}) == "other"
+    assert parse_event(CHICAGO, closed=True).source == "metar"

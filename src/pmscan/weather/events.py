@@ -44,6 +44,7 @@ class CityDay:
     buckets: tuple[Bucket, ...]
     resolved_at: datetime | None
     fee_rate: float | None
+    source: str | None = None  # how it resolves: metar / wunderground / nws-cli / other (resolution_source)
 
 
 def parse_label(label: str) -> tuple[float, float, str]:
@@ -111,6 +112,25 @@ def event_station(raw: dict) -> str | None:
     return None
 
 
+SOURCES = (
+    ("nws-cli", ("product=cli", "climatological report")),
+    ("metar", ("aviationweather.gov", "metar")),
+    ("wunderground", ("wunderground.com",)),
+)
+
+
+def resolution_source(raw: dict) -> str:
+    """metar / wunderground / nws-cli / other. The resolution source URLs decide; the description only if they
+    say nothing. NWS CLI reports use local standard time all year, so their day differs from ours during DST."""
+    urls = " ".join(src.get("resolutionSource") or "" for src in _sources(raw)).lower()
+    text = event_text(raw).lower()
+    for haystack in (urls, text):
+        for name, needles in SOURCES:
+            if any(n in haystack for n in needles):
+                return name
+    return "other"
+
+
 def station_table(raws: list[dict], start: date) -> list[dict]:
     """Per series and station: first and last target date, how many events, and how many of those don't show the
     code as an upper-case word anywhere in their text (a regex misparse like /daily/pe/lima/SPJC -> LIMA)."""
@@ -159,6 +179,7 @@ def parse_event(raw: dict, closed: bool) -> CityDay:
         buckets=tuple(buckets),
         resolved_at=max(closed_times) if closed and closed_times else None,
         fee_rate=None if fee_rate is None else float(fee_rate),
+        source=resolution_source(raw),
     )
 
 

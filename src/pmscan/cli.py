@@ -8,7 +8,7 @@ from pmscan import pipeline
 from pmscan.config import load_config
 from pmscan.http import ClobForbidden, Http
 from pmscan.report import write_report
-from pmscan.weather import commands, live
+from pmscan.weather import commands, datacheck, live
 from pmscan.weather.forecasts import QuotaExhausted
 
 
@@ -95,6 +95,9 @@ def main(argv: list[str] | None = None) -> int:
     scr = sub.add_parser("score", help="weather: fill in results for resolved paper picks")
     scr.add_argument("--config", default="config.toml")
 
+    dc = sub.add_parser("datacheck", help="weather: data-quality report on the cache, offline, no results in it")
+    dc.add_argument("--config", default="config.toml")
+
     args = parser.parse_args(argv)
     cfg = load_config(args.config)
 
@@ -104,6 +107,12 @@ def main(argv: list[str] | None = None) -> int:
         return asyncio.run(_check(cfg))
     if args.command == "score":
         return asyncio.run(_score(cfg))
+    if args.command == "datacheck":
+        path, text = datacheck.run(cfg)
+        print(text)
+        if path:
+            print(f"written to {path}")
+        return 0
 
     if args.command == "scan":
         try:
