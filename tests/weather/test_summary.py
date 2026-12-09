@@ -1,9 +1,9 @@
 import math
-from datetime import date
+from datetime import date, timedelta
 
 import pytest
 
-from pmscan.weather.summary import bootstrap_range, brier, stats, verdict, write_summary
+from pmscan.weather.summary import block_bootstrap_range, bootstrap_range, brier, stats, verdict, write_summary
 
 
 def bet(target, profit, won=None, series="a"):
@@ -73,3 +73,37 @@ def test_write_summary(tmp_path):
     assert "°C" in text or "13°C" in (tmp_path / "bets.csv").read_text(encoding="utf-8-sig")
     assert (tmp_path / "bets.csv").read_bytes().startswith(b"\xef\xbb\xbf")
     assert (tmp_path / "bets_4c.csv").exists() and (tmp_path / "buckets.csv").exists()
+
+
+def test_ranges_dont_depend_on_bet_order():
+    import random
+
+    bets = [bet(date(2026, 6, 1) + timedelta(days=d), p) for d in range(60) for p in ((3.0, -2.0) if d % 4 else (-2.0,))]
+    shuffled = bets[:]
+    random.Random(1).shuffle(shuffled)
+    assert bootstrap_range(shuffled) == bootstrap_range(bets)
+    assert block_bootstrap_range(shuffled) == block_bootstrap_range(bets)
+
+
+def test_week_blocks_are_wider_when_profits_run_in_streaks():
+    """Good and bad weeks: dates within a week move together, so resampling dates understates the spread."""
+    import random
+
+    rng = random.Random(0)
+    bets = []
+    for week in range(20):
+        shock = rng.choice((1.5, -1.5))
+        for d in range(7):
+            day = date(2026, 6, 1) + timedelta(days=7 * week + d)
+            bets += [bet(day, shock + rng.gauss(0, 0.5)) for _ in range(5)]
+    lo_d, hi_d = bootstrap_range(bets)
+    lo_w, hi_w = block_bootstrap_range(bets)
+    assert hi_w - lo_w > 1.5 * (hi_d - lo_d)
+
+
+def test_summary_shows_the_week_range_next_to_the_spec_range(tmp_path):
+    bets = [bet(date(2026, 6, d), 3.0 if d % 2 else -2.0) for d in range(1, 21)]
+    text = write_summary(tmp_path, bets, bets, [], [], {}).read_text(encoding="utf-8")
+    lines = text.splitlines()
+    i = next(i for i, l in enumerate(lines) if "whole dates resampled" in l)
+    assert "resampling whole weeks (more conservative, not used for the verdict)" in lines[i + 1]

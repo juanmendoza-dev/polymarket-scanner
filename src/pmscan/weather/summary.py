@@ -2,6 +2,7 @@
 
 import math
 from collections import defaultdict
+from datetime import date
 from pathlib import Path
 
 import numpy as np
@@ -35,18 +36,39 @@ def stats(bets: list[dict]) -> dict:
     }
 
 
+def cluster_range(keys: list, values: list[float], draws: int = DRAWS, seed: int = SEED) -> tuple[float, float]:
+    """95% percentile range of sum(values) / count, resampling whole clusters (one per distinct key). Clusters are
+    sorted by key first, so the range doesn't depend on the order the values come in."""
+    if not values:
+        return math.nan, math.nan
+    by_key: dict = defaultdict(lambda: [0.0, 0])
+    for k, v in zip(keys, values):
+        by_key[k][0] += v
+        by_key[k][1] += 1
+    total, count = (np.array(col) for col in zip(*(by_key[k] for k in sorted(by_key))))
+    idx = np.random.default_rng(seed).integers(0, len(total), size=(draws, len(total)))
+    ratio = total[idx].sum(axis=1) / count[idx].sum(axis=1)
+    return float(np.percentile(ratio, 2.5)), float(np.percentile(ratio, 97.5))
+
+
+def _as_date(x) -> date:
+    return x if isinstance(x, date) else date.fromisoformat(str(x)[:10])
+
+
+def week_of(target) -> tuple[int, int]:
+    """ISO (year, week) of a target date."""
+    return tuple(_as_date(target).isocalendar())[:2]
+
+
 def bootstrap_range(bets: list[dict], draws: int = DRAWS, seed: int = SEED) -> tuple[float, float]:
     """95% range of profit per bet, resampling whole target dates (cities on one date move together)."""
-    if not bets:
-        return math.nan, math.nan
-    by_date: dict = defaultdict(lambda: [0.0, 0])
-    for b in bets:
-        by_date[b["target"]][0] += b["profit"]
-        by_date[b["target"]][1] += 1
-    profit, count = (np.array(col) for col in zip(*by_date.values()))
-    idx = np.random.default_rng(seed).integers(0, len(profit), size=(draws, len(profit)))
-    ratio = profit[idx].sum(axis=1) / count[idx].sum(axis=1)
-    return float(np.percentile(ratio, 2.5)), float(np.percentile(ratio, 97.5))
+    return cluster_range([b["target"] for b in bets], [b["profit"] for b in bets], draws, seed)
+
+
+def block_bootstrap_range(bets: list[dict], draws: int = DRAWS, seed: int = SEED) -> tuple[float, float]:
+    """Same, resampling whole ISO weeks. Weather regimes last days, so neighbouring dates aren't independent and
+    the date range is too narrow. Reported next to the spec's range; not used for the verdict."""
+    return cluster_range([week_of(b["target"]) for b in bets], [b["profit"] for b in bets], draws, seed)
 
 
 def brier(rows: list[dict]) -> tuple[float, float]:
@@ -196,6 +218,7 @@ def write_summary(out_dir: Path, bets: list[dict], bets_4c: list[dict], rows: li
 
     s, s4 = stats(bets), stats(bets_4c)
     lo, hi = bootstrap_range(bets)
+    wlo, whi = block_bootstrap_range(bets)
     ours, market = brier(rows)
     better = "ours" if ours < market else "the market's"
     if is_incomplete(missing):
@@ -217,6 +240,7 @@ def write_summary(out_dir: Path, bets: list[dict], bets_4c: list[dict], rows: li
         f"| profit | {_usd(s['profit'])} |",
         f"| profit per bet | {_usd(s['profit_per_bet'] if s['bets'] else None)} |",
         f"| 95% range, profit per bet (whole dates resampled) | {_usd(lo)} to {_usd(hi)} |",
+        f"| 95% range resampling whole weeks (more conservative, not used for the verdict) | {_usd(wlo)} to {_usd(whi)} |",
         f"| profit at {ADDED_COST_ALT * 100:.0f}c added cost (picks redone) | {_usd(s4['profit'])} on {s4['bets']} bets |",
         f"| accuracy (Brier, lower is better): ours / market | {_num(ours)} / {_num(market)} |",
         "",

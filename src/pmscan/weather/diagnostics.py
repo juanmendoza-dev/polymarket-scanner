@@ -15,11 +15,12 @@ import pandas as pd
 from pmscan.metrics import best_ask, best_bid, levels
 from pmscan.weather.backtest import Scored, place_bets
 from pmscan.weather.rule import ADDED_COST, cost_per_share, settle
-from pmscan.weather.summary import _usd, stats
+from pmscan.weather.summary import _usd, cluster_range, stats, week_of
 
 CURVE_COSTS = (0.0, 0.01, 0.02, 0.03, 0.04, 0.06, 0.08, 0.10)
 BANDS = ((0.05, 0.10, "5-10c"), (0.10, 0.20, "10-20c"), (0.20, 0.50, "20-50c"), (0.50, 0.95, "50-95c"))
 CHEAP = 0.10
+LOG_CLIP = 1e-6
 
 
 def band_of(mid: float) -> str | None:
@@ -165,3 +166,36 @@ def cost_lines(scored: list[Scored], bets: list[dict], spreads: list[dict] | Non
         "",
     ]
     return lines
+
+
+# ---- scores (F6, F9) ----
+
+def _winners(rows: list[dict]) -> list[dict]:
+    """The winning bucket's row for each city-day."""
+    return [r for r in rows if r["won"]]
+
+
+def _neg_log(p: float) -> float:
+    return -math.log(max(p, LOG_CLIP))
+
+
+def log_score(rows: list[dict]) -> tuple[float, float]:
+    """Mean -ln(probability given to the bucket that won), ours and the market's. Lower is better."""
+    w = _winners(rows)
+    if not w:
+        return math.nan, math.nan
+    return float(np.mean([_neg_log(r["prob"]) for r in w])), float(np.mean([_neg_log(r["market"]) for r in w]))
+
+
+def paired_score_range(rows: list[dict]) -> dict[str, tuple[float, float, float]]:
+    """Ours minus the market's, for Brier (per bucket) and log score (per city-day), with a 95% range that
+    resamples whole weeks. Below zero means ours was better."""
+    if not rows:
+        return {"brier": (math.nan,) * 3, "log": (math.nan,) * 3}
+    b = [(r["prob"] - r["won"]) ** 2 - (r["market"] - r["won"]) ** 2 for r in rows]
+    w = _winners(rows)
+    lg = [_neg_log(r["prob"]) - _neg_log(r["market"]) for r in w]
+    return {
+        "brier": (float(np.mean(b)), *cluster_range([week_of(r["target"]) for r in rows], b)),
+        "log": (float(np.mean(lg)), *cluster_range([week_of(r["target"]) for r in w], lg)),
+    }

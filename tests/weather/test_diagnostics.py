@@ -1,6 +1,6 @@
 import json
 import math
-from datetime import date
+from datetime import date, timedelta
 
 import pandas as pd
 import pytest
@@ -8,7 +8,7 @@ import pytest
 from conftest import load_fixture
 from pmscan.weather import diagnostics as dg
 from pmscan.weather.rule import cost_per_share
-from pmscan.weather.summary import write_summary
+from pmscan.weather.summary import brier, write_summary
 from test_backtest import run_all, world  # noqa: F401  (pytest fixture)
 
 
@@ -99,3 +99,23 @@ def test_diagnostics_leave_the_verdict_alone(tmp_path, world):
     assert with_diag.startswith(head.split("Files:")[0])
     assert "## Diagnostics (not part of the verdict)" in with_diag
     assert with_diag.index("## Verdict") < with_diag.index("## Diagnostics")
+
+
+def _row(target, prob, market, won, slug="a"):
+    return {"slug": slug, "target": target, "prob": prob, "market": market, "won": won}
+
+
+def test_paired_score_range_is_ours_minus_market():
+    rows = []
+    for d in range(28):
+        day = date(2026, 6, 1) + timedelta(days=d)
+        p = 0.7 if d % 3 else 0.2  # ours is better on most days, worse on every third
+        rows += [_row(day, p, 0.5, True, str(d)), _row(day, 1 - p, 0.5, False, str(d))]
+    got = dg.paired_score_range(rows)
+    ours, market = brier(rows)
+    assert got["brier"][0] == pytest.approx(ours - market)
+    logs = [-math.log(0.7 if d % 3 else 0.2) + math.log(0.5) for d in range(28)]
+    assert got["log"][0] == pytest.approx(sum(logs) / 28)
+    for mean, lo, hi in got.values():
+        assert lo < mean < hi
+    assert dg.paired_score_range([])["brier"][0] != dg.paired_score_range([])["brier"][0]  # nan
