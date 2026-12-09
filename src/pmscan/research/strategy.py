@@ -1,0 +1,188 @@
+"""What a strategy sees and what it returns.
+
+A strategy is one callable: given a View of everything knowable at time t, it returns zero or more Orders. The
+View is the only door to the data, and it enforces time: anything stamped after t raises LookaheadError, and an
+outcome can only be read once its market has resolved (at or before t). Data stamped exactly at t counts as known
+at t, the same convention as the weather rule's price at entry.
+"""
+
+from bisect import bisect_right
+from dataclasses import dataclass
+from datetime import date, datetime
+from typing import Iterable, Protocol
+
+from pmscan.weather.rule import cost_per_share
+
+
+class LookaheadError(Exception):
+    """A strategy asked for data from after its decision time, or an outcome not yet known."""
+
+
+class OrderError(Exception):
+    """A strategy returned an order the harness can't fill (market not open, unknown side, no price)."""
+
+
+@dataclass(frozen=True)
+class Market:
+    market_id: str
+    day: date  # target date; the split, the bootstrap clusters and the placebo groups use it
+    decide_at: datetime  # when the harness asks strategies about it (UTC); listed from then on
+
+
+@dataclass(frozen=True)
+class Quote:
+    ts: datetime
+    market_id: str
+    mid: float  # Yes mid; the No side is 1 - mid
+
+
+@dataclass(frozen=True)
+class Signal:
+    """A value from outside the market (a forecast, an observation, another venue's price). The placebo shuffles
+    these, so anything the strategy uses as information should arrive as a Signal."""
+
+    ts: datetime
+    market_id: str
+    name: str
+    value: float
+
+
+@dataclass(frozen=True)
+class Outcome:
+    market_id: str
+    resolved_at: datetime
+    won: bool  # did Yes win
+
+
+@dataclass(frozen=True)
+class Order:
+    market_id: str
+    side: str  # "yes" or "no"
+    size: float  # dollars staked
+
+
+@dataclass(frozen=True)
+class Costs:
+    """Per share: the mid plus `added` (the assumed half spread), plus the taker fee rate × p × (1 − p) at that
+    price, the same formula the weather rule uses."""
+
+    added: float = 0.02
+    fee_rate: float = 0.01
+
+    def per_share(self, mid: float) -> float:
+        return cost_per_share(mid, self.added, self.fee_rate)
+
+
+def _index(rows, key) -> dict:
+    out: dict = {}
+    for r in sorted(rows, key=lambda r: (key(r), r.ts)):
+        ts_list, row_list = out.setdefault(key(r), ([], []))
+        ts_list.append(r.ts)
+        row_list.append(r)
+    return out
+
+
+class Dataset:
+    """Markets, their quotes and signals, and outcomes. Never handed to a strategy; the harness builds Views."""
+
+    def __init__(self, markets: Iterable[Market], quotes: Iterable[Quote], signals: Iterable[Signal],
+                 outcomes: Iterable[Outcome]):
+        self.markets = tuple(sorted(markets, key=lambda m: (m.decide_at, m.market_id)))
+        self.quotes = tuple(quotes)
+        self.signals = tuple(signals)
+        self.outcomes = tuple(outcomes)
+        self.by_id = {m.market_id: m for m in self.markets}
+        self.quote_index = _index(self.quotes, lambda q: q.market_id)
+        self.signal_index = _index(self.signals, lambda s: (s.market_id, s.name))
+        self.outcome_by_id = {o.market_id: o for o in self.outcomes}
+        self.resolved_order = sorted(self.outcomes, key=lambda o: o.resolved_at)
+        self.resolved_ts = [o.resolved_at for o in self.resolved_order]
+
+    @property
+    def days(self) -> list[date]:
+        return sorted({m.day for m in self.markets})
+
+    def restrict(self, days: Iterable[date]) -> "Dataset":
+        """Only the markets on these days, and only their quotes, signals and outcomes."""
+        keep_days = set(days)
+        ids = {m.market_id for m in self.markets if m.day in keep_days}
+        return Dataset(
+            [m for m in self.markets if m.market_id in ids],
+            [q for q in self.quotes if q.market_id in ids],
+            [s for s in self.signals if s.market_id in ids],
+            [o for o in self.outcomes if o.market_id in ids],
+        )
+
+
+def _cut(index: dict, key, until: datetime) -> tuple:
+    if key not in index:
+        return ()
+    ts_list, rows = index[key]
+    return tuple(rows[: bisect_right(ts_list, until)])
+
+
+class View:
+    """Everything knowable at time t, read-only. Every method returns tuples of frozen records."""
+
+    def __init__(self, data: Dataset, t: datetime, costs: Costs, bettable: frozenset[str]):
+        self._data = data
+        self._t = t
+        self._costs = costs
+        self._bettable = bettable
+        self.signal_reads = 0
+
+    @property
+    def t(self) -> datetime:
+        return self._t
+
+    @property
+    def costs(self) -> Costs:
+        return self._costs
+
+    def _until(self, until: datetime | None) -> datetime:
+        if until is None:
+            return self._t
+        if until > self._t:
+            raise LookaheadError(f"asked for data up to {until}, but it is {self._t}")
+        return until
+
+    def open_markets(self) -> tuple[Market, ...]:
+        """Markets that can be bet now: listed (decide_at <= t), not resolved yet, and in this run's split."""
+        out = []
+        for m in self._data.markets:
+            if m.decide_at > self._t:
+                break
+            o = self._data.outcome_by_id.get(m.market_id)
+            if m.market_id in self._bettable and (o is None or o.resolved_at > self._t):
+                out.append(m)
+        return tuple(out)
+
+    def quotes(self, market_id: str, until: datetime | None = None) -> tuple[Quote, ...]:
+        return _cut(self._data.quote_index, market_id, self._until(until))
+
+    def quote(self, market_id: str) -> Quote | None:
+        """The latest quote at or before t."""
+        qs = self.quotes(market_id)
+        return qs[-1] if qs else None
+
+    def signals(self, market_id: str, name: str, until: datetime | None = None) -> tuple[Signal, ...]:
+        self.signal_reads += 1
+        return _cut(self._data.signal_index, (market_id, name), self._until(until))
+
+    def resolved(self, until: datetime | None = None) -> tuple[Outcome, ...]:
+        """Every outcome known by t (resolved_at <= t), oldest first: the history a strategy may fit on."""
+        return tuple(self._data.resolved_order[: bisect_right(self._data.resolved_ts, self._until(until))])
+
+    def outcome(self, market_id: str) -> bool:
+        """Whether Yes won, only once the market has resolved by t."""
+        o = self._data.outcome_by_id.get(market_id)
+        if o is None or o.resolved_at > self._t:
+            raise LookaheadError(f"{market_id} hasn't resolved by {self._t}; its outcome isn't known yet")
+        return o.won
+
+
+class Strategy(Protocol):
+    """Any callable taking a View and returning Orders (or None). Optional `name` and `params` attributes are
+    recorded in the trial log; a plain function is logged under its __name__ with no params."""
+
+    def __call__(self, view: View) -> Iterable[Order] | None: ...
