@@ -119,3 +119,32 @@ def test_paired_score_range_is_ours_minus_market():
     for mean, lo, hi in got.values():
         assert lo < mean < hi
     assert dg.paired_score_range([])["brier"][0] != dg.paired_score_range([])["brier"][0]  # nan
+
+
+def test_log_score_by_hand():
+    rows = [_row(date(2026, 6, 1), 0.5, 0.25, True, "a"), _row(date(2026, 6, 1), 0.5, 0.75, False, "a"),
+            _row(date(2026, 6, 2), 0.0, 0.1, True, "b"), _row(date(2026, 6, 2), 1.0, 0.9, False, "b")]
+    ours, market = dg.log_score(rows)
+    assert ours == pytest.approx((-math.log(0.5) - math.log(1e-6)) / 2)  # a zero probability is clipped at 1e-6
+    assert market == pytest.approx((-math.log(0.25) - math.log(0.1)) / 2)
+
+
+def test_calibration_by_hand():
+    rows = [_row(date(2026, 6, 1), p, m, w) for p, m, w in
+            [(0.02, 0.5, False), (0.04, 0.5, False), (0.15, 0.12, True), (0.95, 0.95, True), (1.0, 0.99, False)]]
+    ours = {r["bin"]: r for r in dg.calibration(rows, "prob")}
+    assert ours["0%-5%"] == {"bin": "0%-5%", "n": 2, "predicted": pytest.approx(0.03), "observed": 0.0}
+    assert ours["10%-20%"]["n"] == 1 and ours["10%-20%"]["observed"] == 1.0
+    assert ours["90%-100%"] == {"bin": "90%-100%", "n": 2, "predicted": pytest.approx(0.975), "observed": 0.5}
+    assert ours["50%-60%"]["n"] == 0 and ours["50%-60%"]["predicted"] is None
+    market = {r["bin"]: r for r in dg.calibration(rows, "market")}
+    assert market["50%-60%"]["n"] == 2
+    assert sum(r["n"] for r in market.values()) == len(rows)
+
+
+def test_score_lines_render(world):
+    from pmscan.weather.backtest import brier_rows
+
+    _, _, scored, _, _ = world
+    text = "\n".join(dg.score_lines(brier_rows(scored)))
+    assert "### Accuracy" in text and "| 90%-100% |" in text and "Brier (per bucket)" in text

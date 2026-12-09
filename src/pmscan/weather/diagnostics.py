@@ -199,3 +199,56 @@ def paired_score_range(rows: list[dict]) -> dict[str, tuple[float, float, float]
         "brier": (float(np.mean(b)), *cluster_range([week_of(r["target"]) for r in rows], b)),
         "log": (float(np.mean(lg)), *cluster_range([week_of(r["target"]) for r in w], lg)),
     }
+
+
+CAL_EDGES = (0.0, 0.05, 0.10, 0.20, 0.30, 0.40, 0.50, 0.60, 0.70, 0.80, 0.90, 1.0)
+
+
+def calibration(rows: list[dict], field: str) -> list[dict]:
+    """Per probability bin: buckets in it, mean predicted probability, and how often those buckets won."""
+    out = []
+    for i, (lo, hi) in enumerate(zip(CAL_EDGES, CAL_EDGES[1:])):
+        last = i == len(CAL_EDGES) - 2
+        inside = [r for r in rows if lo <= r[field] < hi or (last and r[field] == hi)]
+        out.append({
+            "bin": f"{lo:.0%}-{hi:.0%}",
+            "n": len(inside),
+            "predicted": float(np.mean([r[field] for r in inside])) if inside else None,
+            "observed": float(np.mean([r["won"] for r in inside])) if inside else None,
+        })
+    return out
+
+
+def _p(x: float | None) -> str:
+    return "n/a" if x is None else f"{x:.1%}"
+
+
+def _f4(x: float) -> str:
+    return "n/a" if x != x else f"{x:+.4f}" if x < 0 else f"{x:.4f}"
+
+
+def score_lines(rows: list[dict]) -> list[str]:
+    ours, market = log_score(rows)
+    paired = paired_score_range(rows)
+    cal_ours, cal_market = calibration(rows, "prob"), calibration(rows, "market")
+    return [
+        "### Accuracy: calibration and log score",
+        "",
+        f"Log score (mean -ln of the probability given to the bucket that won, lower is better): ours "
+        f"{_f4(ours)}, market {_f4(market)}.",
+        "",
+        "Ours minus the market's, 95% range resampling whole weeks (below zero means ours was better):",
+        "",
+        "| score | ours − market | 95% range |",
+        "|---|---|---|",
+        *[f"| {name} | {_f4(m)} | {_f4(lo)} to {_f4(hi)} |" for name, (m, lo, hi) in
+          (("Brier (per bucket)", paired["brier"]), ("log score (per city-day)", paired["log"]))],
+        "",
+        "Calibration: when a bucket was given about this probability, how often did it win?",
+        "",
+        "| probability | ours: buckets | ours: predicted | ours: won | market: buckets | market: predicted | market: won |",
+        "|---|---|---|---|---|---|---|",
+        *[f"| {a['bin']} | {a['n']:,} | {_p(a['predicted'])} | {_p(a['observed'])} | {b['n']:,} | {_p(b['predicted'])} "
+          f"| {_p(b['observed'])} |" for a, b in zip(cal_ours, cal_market)],
+        "",
+    ]

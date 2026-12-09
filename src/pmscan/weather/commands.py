@@ -84,6 +84,7 @@ def run_rule(cfg: dict, city_days, clean_skips, stations, downloads: dict, now: 
     missing = missing_counts(assemble_skips, assembled, downloads)
     meta = {"generated": now.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")}
     diag = diagnostics.cost_lines(scored, bets, diagnostics.spread_by_band(*saved_books(cache)))
+    diag += diagnostics.score_lines(rows)
     path = write_summary(Path(cfg["weather"]["backtest_dir"]), bets, bets_4c, rows, funnel, meta,
                          coverage=coverage_by_month(city_days, assembled), missing=missing,
                          allow_incomplete=allow_incomplete, diagnostics=diag)
