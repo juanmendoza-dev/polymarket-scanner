@@ -4,6 +4,7 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 
 from pmscan.http import Http
+from pmscan.weather import diagnostics
 from pmscan.weather.backtest import assemble, brier_rows, coverage_by_month, place_bets, score_days
 from pmscan.weather.events import clean, download_events
 from pmscan.weather.forecasts import QuotaExhausted, download_forecasts, entry_time
@@ -47,6 +48,12 @@ ASSEMBLE_STEPS = ["no station", "station not found", "closed at or before entry"
 SCORE_STEPS = ["warm-up", "prices not downloaded", "no price at entry", "price sum off"]
 
 
+def saved_books(cache: Path) -> tuple[list[Path], list[Path]]:
+    """Live books saved by `check` (data/cache/checks/*/books.jsonl) and scanner runs next to the cache
+    (data/<run>/markets.parquet)."""
+    return sorted(cache.glob("checks/*/books.jsonl")), sorted(cache.parent.glob("*/markets.parquet"))
+
+
 def missing_counts(assemble_skips, assembled, downloads: dict) -> dict:
     """What the cache lacks. Any nonzero count means the sample isn't complete."""
     return {
@@ -76,9 +83,10 @@ def run_rule(cfg: dict, city_days, clean_skips, stations, downloads: dict, now: 
 
     missing = missing_counts(assemble_skips, assembled, downloads)
     meta = {"generated": now.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")}
+    diag = diagnostics.cost_lines(scored, bets, diagnostics.spread_by_band(*saved_books(cache)))
     path = write_summary(Path(cfg["weather"]["backtest_dir"]), bets, bets_4c, rows, funnel, meta,
                          coverage=coverage_by_month(city_days, assembled), missing=missing,
-                         allow_incomplete=allow_incomplete)
+                         allow_incomplete=allow_incomplete, diagnostics=diag)
     return path, headline(bets, bets_4c, missing, allow_incomplete)
 
 

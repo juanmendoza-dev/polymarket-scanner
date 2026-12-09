@@ -1,0 +1,101 @@
+import json
+import math
+from datetime import date
+
+import pandas as pd
+import pytest
+
+from conftest import load_fixture
+from pmscan.weather import diagnostics as dg
+from pmscan.weather.rule import cost_per_share
+from pmscan.weather.summary import write_summary
+from test_backtest import run_all, world  # noqa: F401  (pytest fixture)
+
+
+def test_band_of():
+    assert [dg.band_of(m) for m in (0.04, 0.05, 0.099, 0.10, 0.2, 0.5, 0.95, 0.96)] == [
+        None, "5-10c", "5-10c", "10-20c", "20-50c", "50-95c", "50-95c", None]
+
+
+def test_profit_curve_falls_as_cost_rises(world):
+    _, _, scored, bets, _ = world
+    curve = dg.profit_curve(scored)
+    assert [r["added"] for r in curve] == list(dg.CURVE_COSTS)
+    assert curve[2]["bets"] == len(bets)  # the 2c point is the verdict's own bets
+    counts = [r["bets"] for r in curve]
+    ppb = [r["profit_per_bet"] for r in curve if r["profit_per_bet"] is not None]
+    assert counts == sorted(counts, reverse=True)
+    assert ppb == sorted(ppb, reverse=True)
+
+
+def test_break_even_interpolates_the_crossing():
+    curve = [{"added": 0.0, "profit_per_bet": 0.30}, {"added": 0.01, "profit_per_bet": 0.10},
+             {"added": 0.02, "profit_per_bet": -0.10}, {"added": 0.03, "profit_per_bet": -0.20}]
+    assert dg.break_even(curve) == pytest.approx(0.015)
+    assert dg.break_even([{"added": 0.0, "profit_per_bet": -0.1}, {"added": 0.01, "profit_per_bet": -0.2}]) is None
+    assert dg.break_even([{"added": 0.0, "profit_per_bet": 0.1}, {"added": 0.01, "profit_per_bet": None}]) is None
+
+
+def _bet(mid, won, profit):
+    return {"mid": mid, "won": won, "profit": profit, "target": date(2026, 6, 1)}
+
+
+def test_mid_bands_and_cheap_bound():
+    bets = [_bet(0.06, True, 20.0), _bet(0.08, False, -2.0), _bet(0.30, False, -2.0), _bet(0.70, True, 0.8)]
+    bands = {r["band"]: r for r in dg.by_mid_band(bets)}
+    assert bands["5-10c"]["bets"] == 2 and bands["5-10c"]["profit_per_bet"] == pytest.approx(9.0)
+    assert bands["10-20c"]["bets"] == 0 and bands["10-20c"]["profit_per_bet"] is None
+    cb = dg.cheap_bound(bets)
+    assert cb["bets"] == 2 and cb["profit_per_bet"] == pytest.approx(9.0)
+    win = 2.0 / cost_per_share(0.12, 0.0) - 2.0
+    assert cb["bound_profit_per_bet"] == pytest.approx((win - 2.0) / 2)
+
+
+def test_spread_by_band_from_saved_books(tmp_path):
+    books = load_fixture("books_weather.json")
+    empty_bids = load_fixture("book_empty_bids.json")
+    path = tmp_path / "books.jsonl"
+    path.write_text(json.dumps(books) + "\n" + json.dumps([empty_bids]) + "\n", encoding="utf-8")
+    rows = {r["band"]: r for r in dg.spread_by_band([path])}
+
+    want = []
+    for b in books + [empty_bids]:
+        q = dg._book_quote(b)
+        if q and dg.band_of(q[0]):
+            want.append((dg.band_of(q[0]), q))
+    assert sum(r["books"] for r in rows.values()) == len(want)
+    # the no-bid book: bid counts as 0, so mid = ask / 2 and ask - mid = ask / 2
+    ask = min(float(a["price"]) for a in empty_bids["asks"])
+    assert dg._book_quote(empty_bids) == (pytest.approx(ask / 2), pytest.approx(ask / 2), True)
+    assert rows["20-50c"]["books"] == 3 and rows["20-50c"]["no_bid_share"] == pytest.approx(1 / 3)
+    assert rows["10-20c"]["median"] == pytest.approx(0.005)
+
+
+def test_spread_by_band_reads_scanner_weather_rows(tmp_path):
+    df = pd.DataFrame({"category": ["weather-daily-temp", "weather-daily-temp", "sports"],
+                       "best_bid": [0.10, math.nan, 0.40], "best_ask": [0.14, 0.12, 0.42]})
+    p = tmp_path / "markets.parquet"
+    df.to_parquet(p, index=False)
+    rows = {r["band"]: r for r in dg.spread_by_band([], [p])}
+    assert rows["10-20c"]["books"] == 1 and rows["10-20c"]["median"] == pytest.approx(0.02)
+    assert rows["5-10c"]["books"] == 1 and rows["5-10c"]["no_bid_share"] == 1.0
+    assert rows["20-50c"]["books"] == 0
+
+
+def test_cost_lines_without_books_say_so(world):
+    _, _, scored, bets, _ = world
+    text = "\n".join(dg.cost_lines(scored, bets, dg.spread_by_band([])))
+    assert "no saved books found" in text
+    assert "| 2c |" in text and "| 10c |" in text
+
+
+def test_diagnostics_leave_the_verdict_alone(tmp_path, world):
+    _, _, scored, bets, _ = world
+    args = (bets, bets[:5], [{"target": b["target"], "series": b["series"], "prob": 0.5, "market": 0.5, "won": True}
+                             for b in bets], [("city-days", 90)], {"generated": "x"})
+    plain = write_summary(tmp_path / "a", *args).read_text(encoding="utf-8")
+    with_diag = write_summary(tmp_path / "b", *args, diagnostics=dg.cost_lines(scored, bets, None)).read_text(encoding="utf-8")
+    head = plain.split("## Diagnostics")[0]
+    assert with_diag.startswith(head.split("Files:")[0])
+    assert "## Diagnostics (not part of the verdict)" in with_diag
+    assert with_diag.index("## Verdict") < with_diag.index("## Diagnostics")

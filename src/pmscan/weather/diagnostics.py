@@ -1,0 +1,167 @@
+"""Diagnostics printed below the verdict in summary.md. None of them feed the verdict.
+
+They answer questions the verdict alone can't: how much the result depends on the assumed cost, where the real
+spread sits, whether the probabilities are calibrated, and whether the harness can make money from noise.
+"""
+
+import json
+import math
+from collections.abc import Iterable
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+from pmscan.metrics import best_ask, best_bid, levels
+from pmscan.weather.backtest import Scored, place_bets
+from pmscan.weather.rule import ADDED_COST, cost_per_share, settle
+from pmscan.weather.summary import _usd, stats
+
+CURVE_COSTS = (0.0, 0.01, 0.02, 0.03, 0.04, 0.06, 0.08, 0.10)
+BANDS = ((0.05, 0.10, "5-10c"), (0.10, 0.20, "10-20c"), (0.20, 0.50, "20-50c"), (0.50, 0.95, "50-95c"))
+CHEAP = 0.10
+
+
+def band_of(mid: float) -> str | None:
+    for lo, hi, label in BANDS:
+        if lo <= mid < hi or (hi == BANDS[-1][1] and mid == hi):
+            return label
+    return None
+
+
+# ---- cost (F1) ----
+
+def profit_curve(scored: list[Scored], costs: Iterable[float] = CURVE_COSTS) -> list[dict]:
+    """Bets and profit per bet at each added cost, picks redone each time."""
+    out = []
+    for c in costs:
+        s = stats(place_bets(scored, c))
+        out.append({"added": c, "bets": s["bets"], "profit_per_bet": s["profit_per_bet"] if s["bets"] else None})
+    return out
+
+
+def break_even(curve: list[dict]) -> float | None:
+    """Added cost where profit per bet first crosses zero, by linear interpolation. None if it never does."""
+    pts = [(r["added"], r["profit_per_bet"]) for r in curve if r["profit_per_bet"] is not None]
+    for (c0, p0), (c1, p1) in zip(pts, pts[1:]):
+        if p0 > 0 >= p1:
+            return c0 + (c1 - c0) * p0 / (p0 - p1)
+    return None
+
+
+def by_mid_band(bets: list[dict]) -> list[dict]:
+    out = []
+    for _, _, label in BANDS:
+        s = stats([b for b in bets if band_of(b["mid"]) == label])
+        out.append({"band": label, "bets": s["bets"], "profit_per_bet": s["profit_per_bet"] if s["bets"] else None})
+    return out
+
+
+def cheap_bound(bets: list[dict]) -> dict:
+    """Bets with mid under 10c, priced at the most the ask could have been: ask = 2·mid − bid, and bid ≥ 0."""
+    cheap = [b for b in bets if b["mid"] < CHEAP]
+    bound = [settle(cost_per_share(2 * b["mid"], 0.0), b["won"]) for b in cheap]
+    return {
+        "bets": len(cheap),
+        "profit_per_bet": stats(cheap)["profit_per_bet"] if cheap else None,
+        "bound_profit_per_bet": float(np.mean(bound)) if bound else None,
+    }
+
+
+def _book_quote(book: dict) -> tuple[float, float, bool] | None:
+    """(mid, ask - mid, no bids) the way Polymarket's midpoint counts it: no bids is a bid of 0."""
+    bids, asks = levels(book.get("bids")), levels(book.get("asks"))
+    ask = best_ask(asks)
+    if ask is None:
+        return None
+    bid = best_bid(bids)
+    mid = (float(bid or 0) + float(ask)) / 2
+    return mid, float(ask) - mid, bid is None
+
+
+def spread_by_band(book_paths: Iterable[Path], parquet_paths: Iterable[Path] = ()) -> list[dict]:
+    """ask − mid and the share of books with no bids, by mid band, from saved live books.
+
+    book_paths: jsonl files where each line is a list of books (what `check` saves under data/cache/checks/).
+    parquet_paths: scanner markets.parquet files; only weather-daily-temp rows are used."""
+    quotes = []
+    for p in book_paths:
+        for line in Path(p).read_text(encoding="utf-8").splitlines():
+            if line.strip():
+                quotes += [q for q in map(_book_quote, json.loads(line)) if q]
+    for p in parquet_paths:
+        df = pd.read_parquet(p, columns=["category", "best_bid", "best_ask"])
+        df = df[(df["category"] == "weather-daily-temp") & df["best_ask"].notna()]
+        for bid, ask in zip(df["best_bid"], df["best_ask"]):
+            no_bid = bid is None or (isinstance(bid, float) and math.isnan(bid))
+            mid = ((0.0 if no_bid else float(bid)) + float(ask)) / 2
+            quotes.append((mid, float(ask) - mid, no_bid))
+    out = []
+    for _, _, label in BANDS:
+        qs = [q for q in quotes if band_of(q[0]) == label]
+        gaps = [q[1] for q in qs]
+        out.append({
+            "band": label,
+            "books": len(qs),
+            "median": float(np.median(gaps)) if gaps else None,
+            "p90": float(np.percentile(gaps, 90)) if gaps else None,
+            "no_bid_share": sum(q[2] for q in qs) / len(qs) if qs else None,
+        })
+    return out
+
+
+def _c(x: float | None) -> str:
+    return "n/a" if x is None else f"{x * 100:.1f}c"
+
+
+def _share(x: float | None) -> str:
+    return "n/a" if x is None else f"{x:.0%}"
+
+
+def cost_lines(scored: list[Scored], bets: list[dict], spreads: list[dict] | None) -> list[str]:
+    curve = profit_curve(scored)
+    be = break_even(curve)
+    if be is not None:
+        be_text = f"Profit per bet crosses zero at about **{be * 100:.1f}c** added cost."
+    elif curve and curve[0]["profit_per_bet"] is not None and curve[0]["profit_per_bet"] <= 0:
+        be_text = "Profit per bet is zero or negative even with no added cost."
+    else:
+        be_text = f"Profit per bet doesn't reach zero by {CURVE_COSTS[-1] * 100:.0f}c added cost (or there are no bets)."
+    lines = [
+        "### Cost: how much does the answer depend on the assumed 2c?",
+        "",
+        "The verdict assumes mid + 2c (and 4c as the stress case). Past prices are mids, and the rule's "
+        "largest-edge pick is drawn to buckets where the mid sits furthest below the real ask. " + be_text,
+        "",
+        "| added cost | bets | profit per bet |",
+        "|---|---|---|",
+        *[f"| {r['added'] * 100:.0f}c | {r['bets']} | {_usd(r['profit_per_bet'])} |" for r in curve],
+        "",
+    ]
+    if spreads and any(r["books"] for r in spreads):
+        lines += [
+            "Where the real cost sits: ask minus mid in saved live books, by mid band (no bids counts as a bid of 0, "
+            "like the historical mids).",
+            "",
+            "| mid band | books | median ask − mid | 90th pct | no bids |",
+            "|---|---|---|---|---|",
+            *[f"| {r['band']} | {r['books']} | {_c(r['median'])} | {_c(r['p90'])} | {_share(r['no_bid_share'])} |"
+              for r in spreads],
+            "",
+        ]
+    else:
+        lines += ["Where the real cost sits: no saved books found (run `pmscan check` or `pmscan scan` to collect some).", ""]
+    cb = cheap_bound(bets)
+    lines += [
+        f"By mid band, at {ADDED_COST * 100:.0f}c:",
+        "",
+        "| mid band | bets | profit per bet |",
+        "|---|---|---|",
+        *[f"| {r['band']} | {r['bets']} | {_usd(r['profit_per_bet'])} |" for r in by_mid_band(bets)],
+        "",
+        f"Bound for cheap picks: {cb['bets']} bets had a mid under 10c. Profit per bet {_usd(cb['profit_per_bet'])} "
+        f"as assumed; {_usd(cb['bound_profit_per_bet'])} if each had cost 2 × mid + fee, the most the ask could "
+        "have been (ask = 2·mid − bid, bid ≥ 0).",
+        "",
+    ]
+    return lines
