@@ -30,7 +30,7 @@ Output: a shortlist of 2–4 market types. The next project (not this one) picks
 - Be small: about a day of build work.
 
 **Non-goals**
-- No trading, no wallet, no API keys, no order placement.
+- No trading, no wallet, no API keys, no order placement.n
 - No edge detection, no forecasting, no ML.
 - No dashboard/UI. CSV/Parquet + a markdown summary is enough.
 - No long-running daemon. One command = one snapshot. Scheduling is cron/launchd if wanted.
