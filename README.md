@@ -64,8 +64,12 @@ uv run pmscan datacheck     # offline data-quality report on data/cache, no resu
 
 ```
 uv run pmscan backtest --download-only --max-forecast-calls 9700   # day 1, leaves room for check
-uv run pmscan backtest                                              # day 2: finishes the download, then runs
+uv run pmscan backtest --download-only                              # day 2: finishes the download
+uv run pmscan datacheck                                             # data quality, no results
+uv run pmscan backtest                                              # once, when ready to read the verdict
 ```
+
+Run the last line only after `datacheck` looks sane and the open decisions in `docs/handoff/03-implementation-summary.md` are settled (tag the commit first, e.g. `harness-v1`). It runs the rule and prints the verdict.
 
 If the daily limit is hit, the command says so and exits with code 3. Rerun after it resets. `--refresh-events` re-lists closed markets to add new days.
 
