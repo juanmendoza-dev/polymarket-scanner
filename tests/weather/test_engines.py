@@ -4,7 +4,14 @@ from datetime import date, datetime, timedelta, timezone
 import pytest
 
 from pmscan.weather.backtest import assemble, common_days, place_bets, score_days
-from pmscan.weather.engines import EcmwfOpenMeteo, EngineForecast, LookaheadError, engine_dir, engine_high
+from pmscan.weather.engines import (
+    EcmwfLag24,
+    EcmwfOpenMeteo,
+    EngineForecast,
+    LookaheadError,
+    engine_dir,
+    engine_high,
+)
 from pmscan.weather.forecasts import candidate_runs, entry_time, load_forecast
 from pmscan.weather.stations import Station
 from test_backtest import STATIONS, build
@@ -158,3 +165,54 @@ def test_prices_costs_and_verdict_take_no_engine():
               summary.verdict, summary.headline, summary.bootstrap_range]
     for fn in shared:
         assert "engine" not in inspect.signature(fn).parameters, fn.__name__
+
+
+def test_lag24_uses_the_previous_days_run(tmp_path):
+    cache = tmp_path / "cache"
+    days = build(cache, ["KAAA"] * 40)
+    lag = EcmwfLag24(cache)
+    st = STATIONS["KAAA"]
+    for prev, cd in zip(days, days[1:]):
+        entry = entry_time(cd.target, st.tz)
+        fc = lag.forecast(st, entry)
+        allowed_prev = candidate_runs(entry_time(prev.target, st.tz))[0]
+        assert fc.run == allowed_prev  # never newer than the day before's allowed run
+        assert fc.run <= candidate_runs(entry)[0] - timedelta(hours=18)
+        assert fc.available_at <= entry_time(prev.target, st.tz) < entry
+    assembled, skips = assemble(days, STATIONS, cache, engine=lag)
+    assert skips == {"forecast not downloaded": 1}  # the first day has no day before it
+    by_slug = {d.cd.slug: d for d in assembled}
+    ecmwf = {d.cd.slug: d for d in assemble(days, STATIONS, cache)[0]}
+    for prev, cd in zip(days, days[1:]):
+        assert by_slug[cd.slug].high_c == ecmwf[prev.slug].high_c  # build() caches a flat forecast per day
+        assert by_slug[cd.slug].engine == "ecmwf_ifs025_lag24"
+
+
+def test_lag24_skips_days_its_run_doesnt_cover(tmp_path):
+    from pmscan.rawio import write_json_atomic
+    from pmscan.weather.forecasts import run_path
+
+    cache = tmp_path / "cache"
+    days = build(cache, ["KAAA"] * 3)
+    st = STATIONS["KAAA"]
+    run = candidate_runs(entry_time(days[0].target, st.tz))[0]
+    short = {"time": [(run + timedelta(hours=h)).strftime("%Y-%m-%dT%H:%M") for h in range(40)],
+             "temperature_2m": [20.0] * 40}  # ends before day 1's local day does
+    write_json_atomic(run_path(cache, "KAAA", run), short)
+    _, skips = assemble(days[1:2], STATIONS, cache, engine=EcmwfLag24(cache))
+    assert skips == {"forecast incomplete": 1}
+
+
+def test_lag_lines_compare_on_the_common_days(tmp_path):
+    from pmscan.weather import diagnostics as dg
+
+    cache = tmp_path / "cache"
+    days = build(cache, ["KAAA"] * 45) + build(cache, ["EGGG"] * 45, series="t", seed=1)
+    same = common_days({"ecmwf_ifs025": assemble(days, STATIONS, cache)[0],
+                        "ecmwf_ifs025_lag24": assemble(days, STATIONS, cache, engine=EcmwfLag24(cache))[0]})
+    assert len(same["ecmwf_ifs025"]) == len(same["ecmwf_ifs025_lag24"]) == 88
+    text = "\n".join(dg.lag_lines(same, "ecmwf_ifs025", "ecmwf_ifs025_lag24"))
+    assert "### Same rule with a run ~24h older" in text and "same 88 city-days" in text
+    assert "| ecmwf_ifs025_lag24 |" in text
+    m, lo, hi = dg.paired_log_range(*(dg.engine_rows(same[n])[1] for n in ("ecmwf_ifs025", "ecmwf_ifs025_lag24")))
+    assert m > 0 and lo < m < hi  # in build()'s world yesterday's forecast says nothing about today

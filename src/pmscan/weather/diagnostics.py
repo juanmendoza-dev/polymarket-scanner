@@ -374,3 +374,51 @@ def breakdown_lines(bets: list[dict], rows: list[dict]) -> list[str]:
             "",
         ]
     return lines
+
+
+# ---- engines on a common sample (F4, F17) ----
+
+def engine_rows(days: list[Day]) -> tuple[list[dict], list[dict]]:
+    scored, _ = score_days(days)
+    return place_bets(scored, ADDED_COST), brier_rows(scored)
+
+
+def paired_log_range(rows_a: list[dict], rows_b: list[dict]) -> tuple[float, float, float]:
+    """Mean of (b's log score - a's) over the city-days both scored, with a week-block 95% range."""
+    a = {r["slug"]: r for r in _winners(rows_a)}
+    pairs = [(r["target"], _neg_log(r["prob"]) - _neg_log(a[r["slug"]]["prob"])) for r in _winners(rows_b)
+             if r["slug"] in a]
+    if not pairs:
+        return math.nan, math.nan, math.nan
+    diffs = [d for _, d in pairs]
+    return (float(np.mean(diffs)), *cluster_range([week_of(t) for t, _ in pairs], diffs))
+
+
+def lag_lines(same: dict[str, list[Day]], base: str, lagged: str) -> list[str]:
+    results = {name: engine_rows(days) for name, days in same.items()}
+    n_days = len(same[base])
+    table = []
+    for name in (base, lagged):
+        bets, rows = results[name]
+        s = stats(bets)
+        ours, market = brier(rows)
+        log_ours, log_market = log_score(rows)
+        table.append(f"| {name} | {len({r['slug'] for r in rows}):,} | {s['bets']} | "
+                     f"{_usd(s['profit_per_bet'] if s['bets'] else None)} | {_num(ours)} / {_num(market)} | "
+                     f"{_num(log_ours)} / {_num(log_market)} |")
+    m, lo, hi = paired_log_range(results[base][1], results[lagged][1])
+    return [
+        "### Same rule with a run ~24h older",
+        "",
+        "For each target day, the run the rule used for the day before (already cached, no downloads). Both rows use "
+        f"the same {n_days:,} city-days, so warm-up, fit history and test days match. If the older run does about as "
+        "well, the result doesn't hinge on the 8h run lead being just enough.",
+        "",
+        "| forecast | test days | bets | profit per bet | Brier ours / market | log score ours / market |",
+        "|---|---|---|---|---|---|",
+        *table,
+        "",
+        f"Log score, older run minus the rule's run, per city-day: {_f4(m)} (95% range resampling whole weeks "
+        f"{_f4(lo)} to {_f4(hi)}). Above zero means the older run was worse, as it should be.",
+        "",
+    ]

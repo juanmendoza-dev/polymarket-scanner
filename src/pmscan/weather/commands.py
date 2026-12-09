@@ -5,9 +5,10 @@ from pathlib import Path
 
 from pmscan.http import Http
 from pmscan.weather import diagnostics
-from pmscan.weather.backtest import assemble, brier_rows, coverage_by_month, place_bets, score_days
+from pmscan.weather.backtest import assemble, brier_rows, common_days, coverage_by_month, place_bets, score_days
+from pmscan.weather.engines import EcmwfLag24
 from pmscan.weather.events import clean, download_events
-from pmscan.weather.forecasts import QuotaExhausted, download_forecasts, entry_time
+from pmscan.weather.forecasts import MODEL, QuotaExhausted, download_forecasts, entry_time
 from pmscan.weather.prices import download_prices
 from pmscan.weather.rule import ADDED_COST, ADDED_COST_ALT
 from pmscan.weather.stations import load_stations
@@ -88,6 +89,9 @@ def run_rule(cfg: dict, city_days, clean_skips, stations, downloads: dict, now: 
     diag += diagnostics.fit_lines(scored, bets, rows)
     diag += diagnostics.placebo_lines(assembled)
     diag += diagnostics.breakdown_lines(bets, rows)
+    lagged = EcmwfLag24(cache)
+    same = common_days({MODEL: assembled, lagged.name: assemble(city_days, stations, cache, engine=lagged)[0]})
+    diag += diagnostics.lag_lines(same, MODEL, lagged.name)
     path = write_summary(Path(cfg["weather"]["backtest_dir"]), bets, bets_4c, rows, funnel, meta,
                          coverage=coverage_by_month(city_days, assembled), missing=missing,
                          allow_incomplete=allow_incomplete, diagnostics=diag)

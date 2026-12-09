@@ -68,6 +68,32 @@ class EcmwfOpenMeteo:
         return forecast_status(self.cache_dir, station.code, entry)
 
 
+class EcmwfLag24:
+    """Free lead-time sensitivity: for target D, the run the rule chose for D-1, about 24h older. Each cached run
+    has 96 hours, so it normally covers D's local day too, and nothing new has to be downloaded. If it doesn't
+    cover the day, the day counts as "forecast incomplete"."""
+
+    name = MODEL + "_lag24"
+
+    def __init__(self, cache_dir: Path):
+        self.cache_dir = Path(cache_dir)
+
+    @staticmethod
+    def previous_entry(station: Station, entry: datetime) -> datetime:
+        target = entry.astimezone(ZoneInfo(station.tz)).date() + timedelta(days=1)
+        return entry_time(target - timedelta(days=1), station.tz)
+
+    def forecast(self, station: Station, entry: datetime) -> EngineForecast | None:
+        got = load_forecast(self.cache_dir, station.code, self.previous_entry(station, entry))
+        if got is None:
+            return None
+        run, hourly = got
+        return EngineForecast(run, run + timedelta(hours=RUN_LEAD_HOURS), hourly)
+
+    def status(self, station: Station, entry: datetime) -> str:
+        return forecast_status(self.cache_dir, station.code, self.previous_entry(station, entry))
+
+
 def engine_high(engine: Engine, station: Station, target: date, entry: datetime) -> tuple[EngineForecast, float | None] | None:
     """The engine's forecast and its daily high over the local target day. Raises LookaheadError if the forecast
     wasn't available by entry."""
