@@ -74,7 +74,7 @@ Legend: `[x]` done, `[~]` in progress, `[ ]` not started, `[?]` unknown (needs c
 ## Phase 1: Scanner
 
 - [x] Built and run (first full scan 2026-12-08). Findings in the scanner spec, section 17.
-- [ ] Second scan at a different time of day from a network that reaches Polymarket.
+- [x] Second scan: 2026-12-09 22:12 UTC on the PC (first was 00:00 UTC, so about 2 hours apart by clock). 125,343 markets listed; it warned that 34,868 passed the prefilter. Output in `data/2026-12-09T2212Z/`, not reviewed yet.
 
 ## Phase 2: Weather edge test, build
 
@@ -174,7 +174,7 @@ Legend: `[x]` done, `[~]` in progress, `[ ]` not started, `[?]` unknown (needs c
 | 2026-12-08 | PC (assumed) | First full scan; tuning from its results |
 | 2026-12-09 | Mac | Set up AGENTS.md, CLAUDE.md, line endings; Mac env verified (219 tests); Agent 1 review (F1-F18); Agent 2 built 21 steps (302 tests); roadmap created |
 | 2026-12-09 | Mac | Agent 1 review 04 (R1-R9, fix first for test reasons); Agent 2 fixed R1, R2, R4, R5, R6, R8 (312 tests). Mutation check: only the intended changes; frozen files and golden JSON unchanged. No cache on the Mac, so datacheck and R3 wait for the PC |
-| 2026-12-09 | PC | Blind prep session: pytest green on Windows (312). Cache started at 9,953 forecast files; download finished (2,013 calls, exit 0). datacheck run, numbers under Phase 3. No backtest, verdict not seen |
+| 2026-12-09 | PC | Blind prep session: pytest green on Windows (312). Cache started at 9,953 forecast files; download finished (2,013 calls, exit 0). datacheck run, numbers under Phase 3. Second scan finished. No backtest, verdict not seen |
 
 ## How to keep this useful
 
