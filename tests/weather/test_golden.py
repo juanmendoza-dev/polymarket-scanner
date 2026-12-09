@@ -2,7 +2,16 @@
 
 Generated from the code as of the harness review (before any harness fix). Harness work may add columns to bets
 or new skip reasons, but must not change which days get scored, their probabilities and fits, or the bets.
-If this fails, the rule's behaviour changed: stop and explain why, don't regenerate.
+
+Fitted values (bias, sigma, probabilities, and a bet's prob and edge) are compared to within TOL. The optimizer
+uses finite-difference gradients, so last-bit float differences between machines (another OS, CPU or numpy build)
+move where it stops by about 1e-7; measured at most 1.6e-7 in bias and 3.5e-8 in probabilities, with the picks
+unchanged. TOL is about 60x that, and about 60x below the closest call in these worlds (world b: a best edge
+6.7e-4 above the 3c bar, and a best edge 7.9e-4 ahead of the next bucket's). Everything else is exact: which days
+are scored, n_past, which bets and buckets, the run, entry and high used, mids, costs and profits.
+
+If this fails, a pick, a day or a value moved by more than noise: the rule's behaviour changed. Stop and explain
+why, don't regenerate.
 
 Regenerate only on purpose: PMSCAN_REGEN_GOLDEN=1 uv run pytest tests/weather/test_golden.py
 The worlds are built here, not imported from test_backtest.py, so edits to that file can't move them.
@@ -155,8 +164,16 @@ def snapshot(cache) -> dict:
     return out
 
 
-def _approx(x):
-    return pytest.approx(x, rel=1e-9, abs=1e-12) if isinstance(x, float) else x
+TOL = 1e-5  # optimizer noise across machines is about 1e-7, see the module docstring
+FITTED = {"bias", "sigma", "prob", "edge"}
+
+
+def _approx(x, key=None):
+    if not isinstance(x, float):
+        return x
+    if key in FITTED:
+        return pytest.approx(x, abs=TOL)
+    return pytest.approx(x, rel=1e-9, abs=1e-12)
 
 
 @pytest.mark.parametrize("name", sorted(WORLDS))
@@ -175,9 +192,9 @@ def test_golden(tmp_path, name):
     for slug, w in want["scored"].items():
         g = got["scored"][slug]
         assert g["n_past"] == w["n_past"], slug
-        assert g["bias"] == _approx(w["bias"]), slug
-        assert g["sigma"] == _approx(w["sigma"]), slug
-        assert g["probs"] == pytest.approx(w["probs"], rel=1e-9, abs=1e-12), slug
+        assert g["bias"] == _approx(w["bias"], "bias"), slug
+        assert g["sigma"] == _approx(w["sigma"], "sigma"), slug
+        assert g["probs"] == pytest.approx(w["probs"], abs=TOL), slug
 
     for which in ("bets_2c", "bets_4c"):
         assert want[which], f"{which} is empty, so the snapshot doesn't exercise choose()"
@@ -185,4 +202,4 @@ def test_golden(tmp_path, name):
         for slug, w in want[which].items():
             g = got[which][slug]
             for k in fields:  # only fields that existed when the snapshot was taken; new columns are fine
-                assert g[k] == _approx(w[k]), (which, slug, k)
+                assert g[k] == _approx(w[k], k), (which, slug, k)
