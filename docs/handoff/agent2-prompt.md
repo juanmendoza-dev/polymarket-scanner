@@ -1,6 +1,6 @@
 # Agent 2: small fixes from review 04, then unseal readiness
 
-You are Agent 2 (Opus, extra high thinking). Agent 1 reviewed your harness fixes independently (`docs/handoff/04-review-findings.md`). **Verdict: fix first, but only for test and portability reasons.** The harness logic is sound: rule and model untouched, no leak or outcome-dependent filter found, blindness holds, all 15 plan mutations caught. Two test problems will turn the suite red on the Windows PC, where the unseal has to happen, and a few small gaps are worth closing while you're there. Keep the scope small.
+You are Agent 2 (Opus, extra high thinking). Agent 1 reviewed your harness fixes independently (`docs/handoff/04-review-findings.md`). **Verdict: fix first, but only for test and portability reasons.** The harness logic is sound: rule and model untouched, no leak and no new outcome-dependent filter found (the only one left is the pre-existing "no single winner" skip, R9), blindness holds, all 15 plan mutations caught. Two test problems will turn the suite red on the Windows PC, where the unseal has to happen, and a few small gaps are worth closing while you're there. Keep the scope small.
 
 ## Read first
 

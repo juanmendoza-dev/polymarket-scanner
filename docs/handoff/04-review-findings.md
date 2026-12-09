@@ -1,6 +1,6 @@
 # Review 04: independent check of the harness fixes
 
-**Verdict: Fix first.** The harness logic is sound. The rule and model are untouched, I found no leak and no outcome-dependent filter, blindness holds, and all 15 of the plan's mutations are caught. But two **test-only** problems will turn the suite red on the Windows PC, which is where the unseal has to happen (`data/` lives there):
+**Verdict: Fix first.** The harness logic is sound. The rule and model are untouched, I found no leak and no new outcome-dependent filter (the only one left is the pre-existing "no single winner" skip, R9), blindness holds, and all 15 of the plan's mutations are caught. But two **test-only** problems will turn the suite red on the Windows PC, which is where the unseal has to happen (`data/` lives there):
 - the golden test's 1e-9 tolerance fails under one-ULP float noise
 - a datacheck test writes a Windows path into a TOML string
 
@@ -26,6 +26,8 @@ Severity:
 - **Minor:** hygiene or extra safety.
 
 ## Ranked findings
+
+**Critical: none.**
 
 | # | Severity | Finding |
 |---|---|---|
@@ -56,7 +58,7 @@ Severity:
   | START jitter 1e-9 | 1.1e-7 | 6.4e-8 | 2.8e-8 | identical |
   | START jitter 1e-6 | 1.6e-7 | 6.1e-8 | 3.5e-8 | identical |
 
-- Why the drift is so large: L-BFGS-B uses finite-difference gradients and stops on `ftol`/`gtol`, so ULP-level differences in `log`, `sum` or `ndtr` move the stopping point by about 1e-7. The Mac is arm64 and the PC is x86-64 Windows, with different SIMD paths and compilers. ULP differences there are close to certain.
+- Why the drift is so large: L-BFGS-B uses finite-difference gradients and stops on `ftol`/`gtol`, so ULP-level differences in `log`, `sum` or `ndtr` move the stopping point by about 1e-7. The Mac is arm64. The PC runs Windows, probably on x86-64, with a different compiler, numpy build and SIMD paths. ULP differences there are close to certain.
 - The golden picks have room to spare. The smallest gap between the best edge and the 3c bar is **6.7e-4**, and between the best and second-best edge it is **7.9e-4** (both in world b).
 - `AGENTS.md:30` calls such differences "last-digit differences in bias/sigma". The real failure will be about 1e-7 in bias, sigma **and** probabilities. An agent on the PC could read that as a rule change and stop.
 
@@ -80,6 +82,10 @@ Severity:
 **Evidence.** `tests/weather/test_datacheck.py:129` writes `cache_dir = "{w["cache_dir"]}"` into a TOML basic string. On Windows that is `C:\Users\...`, and `\U` starts a unicode escape. I simulated it: `tomllib.loads('[weather]\ncache_dir = "C:\\Users\\RUNNER~1\\AppData\\..."')` raises `TOMLDecodeError: Invalid hex value`.
 
 This is the only test that writes a TOML file. Every other path in the code and tests goes through `pathlib`.
+
+**Why it matters.** The suite goes red on the machine where the unseal happens. A red suite right before tagging `harness-v1` means the pre-unseal check can't be read as "nothing changed".
+
+**How to verify.** Run the `tomllib` snippet above on any machine, or `uv run pytest tests/weather/test_datacheck.py` on the PC.
 
 **Fix.**
 - Write the path with `Path(...).as_posix()`, or as a TOML literal string (single quotes).
@@ -112,6 +118,8 @@ The layout doesn't change, no file moves, and the golden test stays green. Prefe
 - So 03's claim that the gate "holds back all results" is true except for this one row.
 
 **Why it matters.** It's small: it says how often the model disagreed with the market by 3c or more, not whether that made money. But the point of the gate is that a partial run shows no output of the rule.
+
+**How to verify.** Delete one price file in `test_backtest`'s synthetic world, run `commands.run_rule`, and search the summary for `bets at`.
 
 **Fix.**
 - In the INCOMPLETE branch, drop the "bets at ..." row. The test-days count is a sample size and can stay.
@@ -146,6 +154,10 @@ Related: N37 (`MIN_PRICE` 6c) and N38 (sum band 0.95-1.05) are caught only by `t
 
 **Evidence.** `stations.py:40-43`: a short time-zone reply, or a code aviationweather doesn't know, is cached as `null` for good, and `assemble` then counts "station not found" (`backtest.py:66-68`). A whole city could drop out, and the only sign is a funnel row.
 
+**Why it matters.** A city missing for good isn't a download gap, so the verdict still comes out, on a smaller sample than the one the rule was fixed for. It's minor because the cause is decided before any outcome and it shows in the funnel.
+
+**How to verify.** On the PC, read datacheck's funnel rows "station not found" and "no station", and the `null` entries in `data/cache/stations.json`.
+
 **Fix.** None needed in code. Add it to what datacheck must answer: the "station not found" and "no station" rows should be zero or explained.
 
 ### R8. The independent leak test has no °F city and no early-close day (minor)
@@ -154,6 +166,10 @@ Related: N37 (`MIN_PRICE` 6c) and N38 (sum band 0.95-1.05) are caught only by `t
 - N11 puts the old early-close filter back. It passes `test_leaks.py` and is caught only by `test_backtest.py`'s A3 tests.
 - N12 converts the winner's °F edges twice. It passes `test_leaks.py` and is caught only by the golden test.
 - So the outcome-dependent-filter class and the unit class are guarded only by tests that use the code's own clock.
+
+**Why it matters.** `test_leaks.py` is the one test that doesn't trust the code under test. F2, the one critical bug this harness had, belongs to the early-close class, and the leak test can't see that class at all.
+
+**How to verify.** Apply N11 and N12 with the runner in `agent2-prompt.md`, then run `tests/weather/test_leaks.py`. Both pass today.
 
 **Fix (optional).** Add a small test to `test_leaks.py`, using its literal clock: a day that closed at 15:00 local on its own target day, with the top bucket won, is still a test day, and it counts in the next day's fit. N11 must fail it. A °F city in the leak world is a nice-to-have.
 
