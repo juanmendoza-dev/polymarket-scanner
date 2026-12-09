@@ -19,7 +19,7 @@ Always go through `uv run` so the right environment is used. Don't call `python`
 ## Layout
 
 - `src/pmscan/` scanner: `gamma.py`, `clob.py` (API clients), `pipeline.py`, `metrics.py`, `filters.py`, `classify.py`, `report.py`, `cli.py`
-- `src/pmscan/weather/` weather edge test: `rule.py` is the betting rule, `backtest.py`, `live.py` (the `check` command), `forecasts.py`, `model.py`
+- `src/pmscan/weather/` weather edge test: `rule.py` is the betting rule, `backtest.py`, `live.py` (the `check` command), `forecasts.py`, `model.py`, `engines.py` (where forecasts come from), `diagnostics.py` (sections below the verdict), `datacheck.py` (`pmscan datacheck`)
 - `config.toml` thresholds for the scanner
 - `tests/` pytest, offline, uses recorded fixtures in `tests/fixtures`
 
@@ -27,6 +27,8 @@ Always go through `uv run` so the right environment is used. Don't call `python`
 
 - **`data/` is gitignored, so it does not sync between machines.** That includes `data/cache/` (Open-Meteo forecast responses; the full first download takes ~2 days because of the free-tier daily limit), `data/paper.csv` (logged paper picks) and scan output. If you need the cache or paper log on another machine, copy `data/` over by hand. Don't start a second download on a machine that doesn't have the cache without checking with the user first.
 - **Don't tune `src/pmscan/weather/rule.py` after seeing backtest results.** The rule was fixed before the results on purpose. A dead result stays dead.
+- **`tests/weather/test_golden.py` pins the rule's picks.** If it fails, the rule's behaviour changed. Don't regenerate it to make it pass; find out why.
+- **`tests/weather/test_leaks.py` must stay independent of the code it tests.** It writes the 18:00 entry and 8h lead as literals on purpose; don't import them from `rule.py`.
 - **Open-Meteo rate limits.** 10,000 calls/day, 5,000/hour. Exit code 3 means the daily limit was hit; rerun after it resets. Leave room for `check` on download days.
 - **`pmscan score` only fills `result`, `profit`, `scored_at`.** Never rewrite the logged columns in `data/paper.csv`.
 - **`record_fixtures` hits the live API.** Run it only on purpose.
@@ -51,7 +53,8 @@ Always go through `uv run` so the right environment is used. Don't call `python`
 Update this section when direction changes, and keep it short.
 
 - Scanner: done, first run findings are in spec section 17.
-- Weather edge test: `backtest`, `check`, `score` all implemented. Verdict depends on finishing the forecast download and running `pmscan backtest`; see `data/backtest/summary.md` where the data exists.
-- Unconfirmed as of 2026-12-09: whether the forecast download finished, and what the verdict is. `data/` was not on the Mac. See `docs/next-steps.md` for the checklist.
-- Open question: which venue the user can trade on (polymarket.com bars US-located traders from trading; Polymarket US lists far fewer weather cities). Filter any verdict to tradeable cities before acting on it.
-- Next: finish the download on whichever machine holds `data/cache/`, read the backtest verdict, then paper trade with `check` only if the verdict is promising.
+- Weather edge test: `backtest`, `check`, `score`, `datacheck` implemented. Harness review and fixes done 2026-12-09 (`docs/handoff/01`-`03`); the early-close filter was replaced (it used hindsight). Nobody has read a verdict yet.
+- Unconfirmed: whether the forecast download finished. `data/` isn't on the Mac. Checklist for the PC: `docs/next-steps.md`.
+- Before the one backtest run: run `pmscan datacheck` on the machine with `data/cache/`, and the user answers the open decisions U1-U8 in `docs/handoff/03-implementation-summary.md` (verdict statistics, holdout, venue list, NWS CLI days, when to unseal).
+- Open question: which venue the user can trade on (polymarket.com bars US-located traders from trading; Polymarket US lists far fewer weather cities). Write the tradeable city list down before reading per-city numbers.
+- Next: finish the download, `datacheck`, decide U1-U8, tag the commit (e.g. `harness-v1`), run `pmscan backtest` once and read the verdict. Paper trade with `check` only if it's promising.

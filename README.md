@@ -55,6 +55,7 @@ Do free public forecasts (ECMWF via Open-Meteo) beat Polymarket's daily highest-
 uv run pmscan backtest      # download (cached), run the rule, write data/backtest/summary.md
 uv run pmscan check         # tomorrow's markets vs live order books; appends picks to data/paper.csv
 uv run pmscan score         # fills in won/lost and profit for resolved paper picks
+uv run pmscan datacheck     # offline data-quality report on data/cache, no results in it (data/datacheck.md)
 ```
 
 **The rule** (in `src/pmscan/weather/rule.py`, don't tune it after seeing results): at 18:00 city-local the day before, take the latest ECMWF run that started 8+ hours earlier and its forecast daily high. Model the true high as normal(forecast + bias, sigma), with bias and sigma fitted per city and station on past days that had already resolved. Price = the last hourly mid at or before 18:00. Cost = mid + 2c + taker fee. Bet $2 on the one bucket where probability minus cost is largest, if that's at least 3c and the price is 5-95c.
@@ -68,6 +69,10 @@ uv run pmscan backtest                                              # day 2: fin
 
 If the daily limit is hit, the command says so and exits with code 3. Rerun after it resets. `--refresh-events` re-lists closed markets to add new days.
 
+**Before reading a verdict, run `pmscan datacheck`.** It reads only the cache and never applies the rule, so it can be read first. It shows coverage by month, why city-days drop out, which bucket won on days that closed early, how old the entry prices were, how each city's markets resolve (METAR, Wunderground, NWS CLI), which station each series used, which forecast run was used, and price files with holes.
+
+**No verdict from a partial cache.** If any forecast or price file the rule needs is missing, or a download failed, `summary.md` says "Incomplete data, no verdict" and shows no results. Rerun `pmscan backtest` to retry. If something stays missing for good, `pmscan backtest --allow-incomplete` shows the results under a warning.
+
 **Reading `data/backtest/summary.md`.** The verdict comes first, using the table from the spec:
 
 | Result | Meaning |
@@ -76,9 +81,23 @@ If the daily limit is hit, the command says so and exits with code 3. Rerun afte
 | Profit positive, range includes zero | Unclear. Paper trade only, no money. |
 | Profit zero or negative | Dead. Don't tune it and rerun. |
 
-Then: how many city-days survived each step, the numbers by month and by city, and the limits. `bets.csv`, `bets_4c.csv` and `buckets.csv` hold the details.
+The verdict and its inputs are exactly as the spec defines them. Next to the spec's 95% range there's a range that resamples whole weeks; it's more conservative and not used for the verdict. Then: how many city-days survived each step, what's missing from the cache, coverage by month, the numbers by month and by city (descriptive only), and the limits. The header stamps the code commit, the forecast engine, the rule's constants and a fingerprint of the sample.
 
-**`check`** only looks at markets for tomorrow (city-local). A pick logged within an hour of 18:00 local is marked `comparable` with the backtest; any other time it's logged but flagged. Each market gets at most one comparable and one non-comparable pick, and `score` only ever fills in `result`, `profit` and `scored_at`. `check` fits on the cached history, so run `backtest --refresh-events` now and then to keep it current.
+Below that, **diagnostics (not part of the verdict)**:
+- **Cost.** Profit per bet at 0-10c added cost (picks redone each time) and where it crosses zero; results by mid band; a bound for picks with a mid under 10c (ask can't be above 2 × mid); and, beside the curve, the real ask minus mid by band from live books saved by `check` and `scan`. Past prices are mids, and the largest-edge pick leans toward buckets where the mid understates the ask, so read the verdict against this curve, not the 2c point alone.
+- **Accuracy.** Calibration tables (ours and the market's), log score, and ours-minus-market ranges for Brier and log score that resample whole weeks.
+- **Fit health.** Fits that didn't converge or ended on a bound, days whose winner was more than 4 sigma off, results by how many past days the fit had.
+- **Placebo.** Forecasts shuffled across dates within each city and everything rerun. It should lose about the cost; if it makes money, the harness is manufacturing profit.
+- **Breakdowns** by forecast run used (primary or fallback), unit, resolution source, and before/after the ECMWF cycle change on 2026-05-12.
+- **Same rule with a run ~24h older,** on the same city-days: a free check of how much the 8h run lead matters.
+
+`bets.csv`, `bets_4c.csv` and `buckets.csv` hold the details, including each entry price's age (`price_age_min`) and `fit_ok`.
+
+**Forecast engines.** The forecast source sits behind a small interface (`src/pmscan/weather/engines.py`), so another source (for example an AI weather model) can be run through the same harness: same city-days (`common_days`), same prices, costs, model and verdict. The harness refuses any forecast that wasn't available by entry. The default engine is the ECMWF cache above, unchanged; new engines keep their files under `data/cache/engines/<name>/`.
+
+**`check`** only looks at markets for tomorrow (city-local). A pick logged within an hour of 18:00 local is marked `comparable` with the backtest; any other time it's logged but flagged. Each market gets at most one comparable and one non-comparable pick, and `score` only ever fills in `result`, `profit` and `scored_at`. `check` fits on the cached history, so run `backtest --refresh-events` now and then to keep it current. Each `check` also makes one request for Open-Meteo's model metadata and appends when the newest ECMWF run started and became available to `data/cache/checks/run_availability.jsonl`, to measure the real lag behind the rule's 8h.
+
+Small differences between `check` and the backtest, on purpose: `check` prices at the ask (the backtest at mid + 2c), checks the 5-95c band on the ask (the backtest on the mid), and uses each event's own fee rate (the backtest a flat 0.01). It also falls back to an older run when the newest isn't published yet; the backtest always finds the run, since it was archived later.
 
 **Limits.** Past prices are hourly mids, not prices you could buy at, and past depth is unknown. History is April to December 2026, with no winter. A backtest profit is not money that would have been made. Open-Meteo's free tier is for non-commercial use, so recheck its terms before trading on it.
 
