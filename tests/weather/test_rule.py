@@ -33,6 +33,14 @@ def test_picks_largest_edge():
     assert choose(probs, prices, 0.02) == 1
 
 
+def test_exact_tie_goes_to_the_lower_bucket():
+    """Pins what the frozen rule already does: max() keeps the first of equal edges. Same price and probability
+    at index 1 and 3, so the two edges are the same float."""
+    prices = [0.2, 0.3, 0.2, 0.3]
+    probs = [0.1, 0.5, 0.1, 0.5]
+    assert choose(probs, prices, 0.02) == 1
+
+
 def test_largest_edge_outside_price_range_means_no_bet():
     """The rule takes the single largest edge, then checks it; it doesn't fall back to the runner-up."""
     prices = [0.03, 0.4]
