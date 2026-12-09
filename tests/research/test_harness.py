@@ -213,12 +213,20 @@ def test_cost_curve_reprices_the_same_picks(lab, edge_world):
 # ---- the sealed holdout, end to end ----
 
 SENTINEL_MID, SENTINEL_SIGNAL = 0.4242, 4242.0
+# Holdout weeks are interleaved with train and validation, so the time gate alone can't hide them: only the split
+# keeps them out.
+INTERLEAVED = SplitSpec(holdout_from=date(2026, 7, 20), holdout_every_nth_week=4, validation_from=date(2026, 6, 20))
+
+
+def in_holdout(d: date) -> bool:
+    """Written out independently: on/after Jul 20, or every 4th week counted from Monday 2024-01-01."""
+    return d >= date(2026, 7, 20) or ((d - date(2024, 1, 1)).days // 7) % 4 == 0
 
 
 def sentinel_world() -> Dataset:
     """Every quote and signal on a holdout date carries a sentinel value nothing else has."""
     w = make_world(days=120, markets_per_day=5, edge_sd=0.1, seed=3)
-    hold = {m.market_id for m in w.markets if m.day >= HOLDOUT_FROM}
+    hold = {m.market_id for m in w.markets if in_holdout(m.day)}
     return Dataset(
         w.markets,
         [replace(q, mid=SENTINEL_MID) if q.market_id in hold else q for q in w.quotes],
@@ -228,10 +236,14 @@ def sentinel_world() -> Dataset:
 
 
 @pytest.mark.parametrize("split", ["train", "validation"])
-def test_no_holdout_row_reaches_a_strategy(lab, split):
+def test_no_holdout_row_reaches_a_strategy(tmp_path, split):
+    fix_split(INTERLEAVED, tmp_path / "split.json")
+    sealed = SealedSplit(tmp_path / "split.json", tmp_path / "UNLOCK_HOLDOUT", tmp_path / "access.jsonl")
     world = sentinel_world()
     all_ids = [m.market_id for m in world.markets]
-    hold_ids = {m.market_id for m in world.markets if m.day >= HOLDOUT_FROM}
+    hold_ids = {m.market_id for m in world.markets if in_holdout(m.day)}
+    # some holdout weeks come before the last decision of this split, so time alone wouldn't hide them
+    assert any(in_holdout(d) and d < date(2026, 6, 1) for d in world.days)
     assert any(q.mid == SENTINEL_MID for q in world.quotes)
     seen = []
 
@@ -249,7 +261,7 @@ def test_no_holdout_row_reaches_a_strategy(lab, split):
                 pass
         return []
 
-    run(spy, world, hypothesis="H0.synthetic", split=split, **lab)
+    run(spy, world, hypothesis="H0.synthetic", split=split, sealed=sealed, registry=TrialRegistry(tmp_path / "t.jsonl"))
     assert seen
     for x in seen:
         if x is None:
@@ -258,4 +270,4 @@ def test_no_holdout_row_reaches_a_strategy(lab, split):
         assert getattr(x, "value", None) != SENTINEL_SIGNAL
         market = x[0] if isinstance(x, tuple) else x.market_id
         assert market not in hold_ids
-    assert lab["sealed"].access_log() == []  # the harness never even asked for the holdout
+    assert sealed.access_log() == []  # the harness never even asked for the holdout
