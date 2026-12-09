@@ -86,6 +86,15 @@ def assemble(city_days: list[CityDay], stations: dict[str, Station], cache_dir: 
     return days, skips
 
 
+def common_days(by_engine: dict[str, list[Day]]) -> dict[str, list[Day]]:
+    """Keep only the city-days every engine has. Call it before score_days: the fit history and warm-up come from
+    the same list, so an engine with more days would otherwise leave warm-up sooner and fit on more history."""
+    if not by_engine:
+        return {}
+    common = set.intersection(*({d.cd.slug for d in days} for days in by_engine.values()))
+    return {name: [d for d in days if d.cd.slug in common] for name, days in by_engine.items()}
+
+
 def _winner_c(cd: CityDay) -> tuple[float, float]:
     b = next(b for b in cd.buckets if b.won)
     return to_c(b.lo, b.unit), to_c(b.hi, b.unit)

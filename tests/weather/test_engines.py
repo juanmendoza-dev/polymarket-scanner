@@ -3,7 +3,7 @@ from datetime import date, datetime, timedelta, timezone
 
 import pytest
 
-from pmscan.weather.backtest import assemble, place_bets, score_days
+from pmscan.weather.backtest import assemble, common_days, place_bets, score_days
 from pmscan.weather.engines import EcmwfOpenMeteo, EngineForecast, LookaheadError, engine_dir, engine_high
 from pmscan.weather.forecasts import candidate_runs, entry_time, load_forecast
 from pmscan.weather.stations import Station
@@ -105,3 +105,56 @@ def test_bets_record_the_engine(tmp_path):
     scored, _ = score_days(assemble(days, STATIONS, cache, engine=FakeEngine(same_as_ecmwf))[0])
     bets = place_bets(scored, 0.02)
     assert bets and {b["engine"] for b in bets} == {"fake"}
+
+
+def _ecmwf_copy(cache, name, drop=()):
+    """An engine serving the same runs as the default one, minus the targets in `drop`."""
+
+    def make(station, entry):
+        local_target = entry_time_target(entry, station.tz)
+        return None if local_target in drop else load_forecast(cache, station.code, entry)
+
+    return FakeEngine(make, name=name)
+
+
+def entry_time_target(entry, tz):
+    from zoneinfo import ZoneInfo
+
+    return entry.astimezone(ZoneInfo(tz)).date() + timedelta(days=1)
+
+
+def test_engines_are_scored_on_the_same_city_days(tmp_path):
+    cache = tmp_path / "cache"
+    days = build(cache, ["KAAA"] * 45)
+    missing = {days[k].target for k in (3, 20, 40)}
+    a = assemble(days, STATIONS, cache, engine=_ecmwf_copy(cache, "a"))[0]
+    b = assemble(days, STATIONS, cache, engine=_ecmwf_copy(cache, "b", drop=missing))[0]
+    assert len(a) == 45 and len(b) == 42
+    same = common_days({"a": a, "b": b})
+    assert [d.cd.slug for d in same["a"]] == [d.cd.slug for d in same["b"]]
+    (sa, skips_a), (sb, skips_b) = score_days(same["a"]), score_days(same["b"])
+    assert [(s.day.cd.slug, s.n_past) for s in sa] == [(s.day.cd.slug, s.n_past) for s in sb]
+    assert skips_a == skips_b
+    # without common_days, engine a would leave warm-up earlier and fit on more days
+    assert [s.n_past for s in score_days(a)[0]][-1] > [s.n_past for s in sa][-1]
+
+
+def test_identical_forecasts_give_identical_bets(tmp_path):
+    cache = tmp_path / "cache"
+    days = build(cache, ["KAAA"] * 40)
+    same = common_days({n: assemble(days, STATIONS, cache, engine=_ecmwf_copy(cache, n))[0] for n in ("a", "b")})
+    bets = {n: [{k: v for k, v in b.items() if k != "engine"} for b in place_bets(score_days(d)[0], 0.02)]
+            for n, d in same.items()}
+    assert bets["a"] and bets["a"] == bets["b"]
+
+
+def test_prices_costs_and_verdict_take_no_engine():
+    import inspect
+
+    from pmscan.weather import backtest, prices, rule, summary
+
+    shared = [backtest.score_days, backtest.place_bets, backtest.brier_rows, prices.load_prices,
+              prices.load_price_points, rule.cost_per_share, rule.choose, rule.settle, rule.sum_ok,
+              summary.verdict, summary.headline, summary.bootstrap_range]
+    for fn in shared:
+        assert "engine" not in inspect.signature(fn).parameters, fn.__name__
