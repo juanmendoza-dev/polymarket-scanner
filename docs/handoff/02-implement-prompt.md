@@ -75,7 +75,7 @@ If you run short of time, stop at the end of a tier, not in the middle of one. T
 ## How to verify
 
 - `uv run pytest -q` is green before every commit. If imports fail on macOS before A0 lands, run `chflags nohidden .venv/lib/python*/site-packages/*.pth`.
-- The golden test (A1) never changes. If you believe it must, stop and explain why.
+- The golden test (A1) never changes. It compares only the bet fields that exist today, so new columns are fine; changed values or a changed set of days are not. If you believe it must change, stop and explain why.
 - The mutation check from the plan runs at the end of A2 and again at the end of your work. Every line must show a failure or error in `test_leaks.py`. If C1 moves code, update the patterns so they still hit the same logic, and say so.
 - Every new diagnostic has an offline test on synthetic data. The `datacheck` test asserts the report contains none of: profit, Brier, Verdict, win rate, log score.
 - If `data/cache/` is on this machine, run `uv run pmscan datacheck` once after A8. Copy the five numbers listed in the plan's "Data checks" section into your summary: early-close days by winning bucket, price-age shares, coverage, resolution sources, and run used. Nothing else from `data/`.

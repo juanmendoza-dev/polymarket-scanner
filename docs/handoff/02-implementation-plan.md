@@ -32,7 +32,12 @@ Goes with `docs/handoff/01-review-findings.md` (F1-F18 below refer to it). Harne
   - build two deterministic synthetic worlds (reuse `build` from `test_backtest.py`, or copy it)
   - run `assemble` → `score_days` → `place_bets(…, 0.02)` and `place_bets(…, 0.04)`
   - compare against `tests/fixtures/weather/golden_bets.json`
-- Include per-day `probs`, `bias`, `sigma` and every bet field. Compare floats with `pytest.approx(rel=1e-9)`.
+- Store, and compare:
+  - the set of scored slugs, with per-day `probs`, `bias`, `sigma` and `n_past`
+  - the set of bet slugs at 2c and at 4c
+  - for each bet, **only the fields that exist today** (save that key list in the JSON)
+- Later steps add columns (A6 `price_age_min`, B3 `fit_ok`, C1 `engine`). Extra keys must not fail the test; changed values or a changed set of slugs must.
+- Compare floats with `pytest.approx(rel=1e-9)`.
 - Generate the JSON **from the current code before any other change**. Commit the generator as a function in the test file, guarded behind an env var (`PMSCAN_REGEN_GOLDEN=1`).
 - Commit: `golden test for current picks`
 
@@ -46,8 +51,15 @@ New `tests/weather/test_leaks.py`, alongside the existing tests (keep those):
   - London (BST) → entry 17:00Z, run 06Z
 - **Realistic world.**
   - Cities in America/Chicago (summer and November dates), Europe/London, Asia/Tokyo and Asia/Kolkata, 45+ days each.
-  - Hourly forecasts with a daily cycle peaking at 15:00 local, so a wrong day window changes the high.
-  - Markets resolve 5-90 minutes after local midnight, seeded random.
+  - Hourly forecasts with a daily cycle peaking at 15:00 local. **Plus**, in each day's run file, a +15 °C spike in one hour that is inside the target's UTC day but outside its local day. A smooth cycle alone won't catch a wrong day window (M11), because the UTC day still contains 15:00 local. Examples of where the spike goes:
+    - Chicago: 23:00 local on D−1, which is 04:00Z or 05:00Z on D.
+    - Tokyo: 01:00 local on D+1, which is 16:00Z on D.
+    - Kolkata: 00:30 local on D+1, which is 19:00Z on D.
+    - London in BST: 00:00 local on D+1, which is 23:00Z on D.
+
+    Each day reads only its own run file, so spikes don't leak into neighbouring days.
+  - Markets resolve 5-90 minutes after local midnight, seeded random. Keep the November Chicago dates: there, the previous day resolves on the same UTC date as entry, which is the only setup that catches M7d.
+  - Keep Chicago and London in the world. M2 (5h lead) picks a forbidden run there but not in Tokyo.
 - **Forbidden inputs**, each mutated to wild values, must leave day X's probabilities and bet unchanged:
   - runs at allowed + 6h and allowed + 12h
   - price points at entry + 1s, + 30 min and + 59 min
@@ -161,7 +173,7 @@ In `summary.py` or a new `weather/diagnostics.py`:
 
 ### A8. `pmscan datacheck`: a blind data-quality report
 - New subcommand. Offline only: it reads `data/cache/`. If there's no cache, it says so and exits 0.
-- Writes `data/backtest/datacheck.md` and prints it. Contents:
+- Writes `data/datacheck.md` (not inside `data/backtest/`, which stays unopened) and prints it. Contents:
   - coverage by month (A4)
   - full skip funnel
   - **early-close days (old filter) by winning bucket position: lowest / middle / top** (F2)
@@ -222,7 +234,8 @@ In `summary.py` or a new `weather/diagnostics.py`:
 
 ### B6. Log run availability during `check` (F4)
 - At the start of `live.check`, make one GET to `https://api.open-meteo.com/data/ecmwf_ifs025/static/meta.json`. Append `{"checked_at", "last_run_initialisation_time", "last_run_availability_time"}` to `data/cache/checks/run_availability.jsonl`.
-- Any error → one warning line, and check carries on.
+- Any error, of any exception type → one warning line, and check carries on.
+- Watch out: the existing `test_live.py` handler sends every `api.open-meteo.com` request to `tz_reply`, which reads `latitude` and will raise. Route the handler by path (`/data/ecmwf_ifs025/static/meta.json`) in the tests.
 - Don't touch `paper.csv` or `COLUMNS`. Run-used vs first-candidate can be derived later from the existing `run` and `logged_at` columns.
 - Tests:
   - MockTransport serving a meta.json gives a line appended.
