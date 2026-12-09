@@ -123,6 +123,20 @@ Legend: `[x]` done, `[~]` in progress, `[ ]` not started, `[?]` unknown (needs c
 - Rules: initial conditions must be what was available at the time (not ERA5 reanalysis); training data must end before 2026-04-03; compare on log score over identical city-days; reserve the holdout first.
 - Rental notes: A100 80GB at about $1.48/hour was the option considered. Shut it down when done.
 
+**Research funnel** (finding strategies at scale without fooling ourselves). Not started; depends on the weather harness as its prototype.
+- [ ] Calibration study on historical resolved Polymarket prices (by category, price level, time to resolution), with a multiple-testing correction. Tests many "strategies" in one analysis.
+- [ ] Research harness: a strategy is one function; costs, leak checks, trial log and holdout are built in.
+- [ ] Automatic trial log; the number of trials feeds the significance bar.
+- [ ] Sealed holdout, physically out of reach of any search loop. Only the user unlocks it, and a final candidate is tested on it once.
+- Rules: every idea starts with a written reason the edge should exist; live forward data (paper trading) is the final holdout; expect most ideas to die.
+
+**Automation** (stages, in order; each stage waits for the one before it).
+1. [ ] Scheduled data collection: scans, price snapshots, forecast downloads. Needs an always-on machine (the PC or a small cloud server) and a network that reaches Polymarket.
+2. [ ] Scheduled daily `pmscan check` and `pmscan score`, only after a verdict says paper trading is worth it. One canonical place for `data/`.
+3. [ ] Scheduled reports and notifications.
+4. [ ] Agents that propose and test hypotheses, only under code-enforced guardrails: trials logged automatically, holdout unreachable, frozen rules not editable, nothing promoted to paper trading without the user's approval.
+5. [ ] Automated order placement: not planned. Would need confirmed venue and eligibility, hard loss limits, position caps, a kill switch and monitoring, and only after a strategy survives paper trading.
+
 ---
 
 ## Decision log
@@ -134,6 +148,8 @@ Legend: `[x]` done, `[~]` in progress, `[ ]` not started, `[?]` unknown (needs c
 | 2026-12-09 | Rule in `rule.py` stays frozen | tuning after seeing results invalidates the test; changes only as a named v2 |
 | 2026-12-09 | Stay blind until the harness is frozen | a verdict seen early can't be unseen |
 | 2026-12-09 | No GPU rental until a baseline verdict exists | a better forecast only matters if prices lag forecasts |
+| 2026-12-09 | Search many ideas only with a trial log and a sealed holdout | testing thousands of strategies on the same data guarantees false winners; live forward data is the one holdout that can't be burned |
+| 2026-12-09 | No automated order placement for now | project is read-only on purpose; needs eligibility, risk limits and a kill switch first |
 
 ## Progress log
 
