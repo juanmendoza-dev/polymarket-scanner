@@ -63,6 +63,9 @@ Legend: `[x]` done, `[~]` in progress, `[ ]` not started, `[?]` unknown (needs c
 - [x] Agent 1's review of the fixes (R1-R9): no leak, rule and model untouched, but two test problems would turn the suite red on Windows. `docs/handoff/04-review-findings.md`.
 - [x] Agent 2's fixes for review 04: golden test tolerates optimizer noise (1e-5 on fitted values, picks exact), datacheck test writes a path Windows TOML can read, held-back summary drops the bet count, tests for N4/N7/N15/N27 and an early-close day in the leak test, price-file holes shown in summary and datacheck. 312 tests. R3 (price-file fallback) waits for datacheck. `docs/handoff/05-implementation-summary.md`.
 
+**PC prep (2026-12-09)**
+- [x] Tests green on Windows, forecast download finished, `datacheck` run, stayed blind (`docs/handoff/pc-prep-prompt.md`).
+
 ---
 
 ## Phase 0: Eligibility
@@ -74,7 +77,7 @@ Legend: `[x]` done, `[~]` in progress, `[ ]` not started, `[?]` unknown (needs c
 ## Phase 1: Scanner
 
 - [x] Built and run (first full scan 2026-12-08). Findings in the scanner spec, section 17.
-- [x] Second scan: 2026-12-09 22:12 UTC on the PC (first was 00:00 UTC, so about 2 hours apart by clock). 125,343 markets listed; it warned that 34,868 passed the prefilter. Output in `data/2026-12-09T2212Z/`, not reviewed yet.
+- [~] Second scan ran 2026-12-09 22:12 UTC on the PC, but that's only about 2 hours off the first one's time of day (00:00 UTC). Still needs a scan at a clearly different hour. 125,343 markets listed; it warned that 34,868 passed the prefilter. Output in `data/2026-12-09T2212Z/`, not reviewed yet.
 
 ## Phase 2: Weather edge test, build
 
@@ -98,7 +101,7 @@ Legend: `[x]` done, `[~]` in progress, `[ ]` not started, `[?]` unknown (needs c
   - Forecast run used: primary 11,773, -6h fallback 44, -12h fallback 1.
   - **Flag 1, resolution sources:** no `nws-cli`, but 48 series changed source. By month (metar/other/wunderground): Apr 0/114/1,186; May 0/128/1,435; Jun 0/120/1,332; Jul 0/124/1,393; Aug 0/493/1,026; Sep 0/1,440/30; Oct 432/1,065/22; Nov 1,440/30/0; Dec 319/6/0. Typical series: wunderground Apr-Aug, "other" Aug-Oct, metar Oct-Dec. What "other" is hasn't been checked.
   - **Flag 2, stations:** most series have 60-61 events whose text doesn't contain the station code, about the same as their count of "other"-source events (overlap not checked). Denver moved KBKF to KDEN on 10-23; Paris LFPG to LFPB on 04-19; Taipei RCTP to RCSS on 04-05. Hong Kong has no station (249 events).
-  - **Flag 3, unpriced days aren't random:** 287 days with no price at entry won lowest/middle/top 6/231/50 (17% top), against 155/11,070/593 (5% top) for all days with a price file. The backtest doesn't score them.
+  - **Flag 3, unpriced days aren't random:** 287 days with no price at entry won lowest/middle/top 6/231/50 (17% top), against 155/11,070/593 (5% top) for all days with a price file. The backtest doesn't score them. 274 of the 287 are in April and May; how many would have been warm-up days anyway wasn't computed.
 - [ ] Decisions made before unsealing:
   - [ ] U2: should the verdict use the week-block range, and a minimum sample?
   - [ ] U3: which dates are reserved as a holdout?
