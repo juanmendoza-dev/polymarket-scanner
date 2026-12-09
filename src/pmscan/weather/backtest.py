@@ -14,7 +14,7 @@ from zoneinfo import ZoneInfo
 from pmscan.weather.events import CityDay
 from pmscan.weather.forecasts import daily_high, entry_time, forecast_status, load_forecast
 from pmscan.weather.model import bucket_probs, fit, to_c
-from pmscan.weather.prices import load_prices
+from pmscan.weather.prices import age_minutes, load_price_points
 from pmscan.weather.rule import MIN_PAST_DAYS, choose, cost_per_share, settle, sum_ok
 from pmscan.weather.stations import Station
 
@@ -29,6 +29,7 @@ class Day:
     run: datetime
     high_c: float
     mids: list[float | None] | None
+    price_ts: tuple[int | None, ...] | None = None  # when each mid was recorded (unix seconds)
 
 
 @dataclass(frozen=True)
@@ -71,7 +72,10 @@ def assemble(city_days: list[CityDay], stations: dict[str, Station], cache_dir: 
         if high is None:
             skips["forecast incomplete"] += 1
             continue
-        days.append(Day(cd, st, entry, run, high, load_prices(cache_dir, cd, entry)))
+        points = load_price_points(cache_dir, cd, entry)
+        mids = None if points is None else [pt["p"] if pt else None for pt in points]
+        ts = None if points is None else tuple(pt["t"] if pt else None for pt in points)
+        days.append(Day(cd, st, entry, run, high, mids, ts))
     return days, skips
 
 
@@ -142,9 +146,20 @@ def place_bets(scored: list[Scored], added: float) -> list[dict]:
                 "edge": s.probs[i] - cost,
                 "won": won,
                 "profit": settle(cost, won),
+                "price_age_min": _age(d, i),
+                "max_price_age_min": _max_age(d),
             }
         )
     return bets
+
+
+def _age(d: Day, i: int) -> float | None:
+    return age_minutes(d.entry, d.price_ts[i]) if d.price_ts else None
+
+
+def _max_age(d: Day) -> float | None:
+    ages = [a for a in (_age(d, j) for j in range(len(d.mids))) if a is not None]
+    return max(ages) if ages else None
 
 
 def coverage_by_month(city_days: list[CityDay], days: list[Day]) -> list[dict]:
@@ -164,9 +179,9 @@ def brier_rows(scored: list[Scored]) -> list[dict]:
     rows = []
     for s in scored:
         total = sum(s.day.mids)
-        for b, p, m in zip(s.day.cd.buckets, s.probs, s.day.mids):
+        for i, (b, p, m) in enumerate(zip(s.day.cd.buckets, s.probs, s.day.mids)):
             rows.append(
                 {"slug": s.day.cd.slug, "target": s.day.cd.target, "series": s.day.cd.series, "bucket": b.label,
-                 "prob": p, "market": m / total, "won": bool(b.won)}
+                 "prob": p, "market": m / total, "won": bool(b.won), "mid": m, "price_age_min": _age(s.day, i)}
             )
     return rows

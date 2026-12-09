@@ -291,3 +291,10 @@ def test_bet_fields(world):
                       "won", "profit", "bias", "sigma", "n_past", "high_c"}
     assert x["edge"] >= 0.03
     assert x["profit"] == pytest.approx(2.0 / x["cost"] - 2.0 if x["won"] else -2.0)
+
+
+def test_bets_and_buckets_carry_price_age(world):
+    _, _, scored, bets, x = world
+    assert x["price_age_min"] == 30  # write_prices puts the used point 30 min before entry
+    assert x["max_price_age_min"] == 30
+    assert {r["price_age_min"] for r in brier_rows(scored)} == {30}

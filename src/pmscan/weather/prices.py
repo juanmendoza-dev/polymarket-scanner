@@ -17,10 +17,15 @@ BATCH = 16
 log = logging.getLogger(__name__)
 
 
-def price_at(points: list[dict], entry_ts: int) -> float | None:
-    """Last price at or before entry. Anything later is ignored, whatever the API returned."""
+def point_at(points: list[dict], entry_ts: int) -> dict | None:
+    """Last point at or before entry. Anything later is ignored, whatever the API returned."""
     before = [pt for pt in points if pt["t"] <= entry_ts]
-    return max(before, key=lambda pt: pt["t"])["p"] if before else None
+    return max(before, key=lambda pt: pt["t"]) if before else None
+
+
+def price_at(points: list[dict], entry_ts: int) -> float | None:
+    pt = point_at(points, entry_ts)
+    return pt["p"] if pt else None
 
 
 def _path(cache_dir: Path, cd: CityDay) -> Path:
@@ -63,8 +68,9 @@ async def download_prices(http: Http, cache_dir: Path, jobs: list[tuple[CityDay,
     return dict(counts)
 
 
-def load_prices(cache_dir: Path, cd: CityDay, entry: datetime) -> list[float | None] | None:
-    """One price per bucket (None where the bucket has no point at or before entry); None if not downloaded."""
+def load_price_points(cache_dir: Path, cd: CityDay, entry: datetime) -> list[dict | None] | None:
+    """The point used for each bucket ({"t", "p"}, or None where the bucket has no point at or before entry);
+    None if not downloaded."""
     path = _path(cache_dir, cd)
     if not path.exists():
         return None
@@ -72,4 +78,20 @@ def load_prices(cache_dir: Path, cd: CityDay, entry: datetime) -> list[float | N
     entry_ts = int(entry.timestamp())
     if body.get("entry_ts") != entry_ts:
         return None
-    return [price_at(body["history"].get(b.yes_token, []), entry_ts) for b in cd.buckets]
+    return [point_at(body["history"].get(b.yes_token, []), entry_ts) for b in cd.buckets]
+
+
+def load_prices(cache_dir: Path, cd: CityDay, entry: datetime) -> list[float | None] | None:
+    """One price per bucket (None where the bucket has no point at or before entry); None if not downloaded."""
+    points = load_price_points(cache_dir, cd, entry)
+    return None if points is None else [pt["p"] if pt else None for pt in points]
+
+
+def load_price_times(cache_dir: Path, cd: CityDay, entry: datetime) -> list[int | None] | None:
+    """When each bucket's price was recorded (unix seconds), lined up with load_prices."""
+    points = load_price_points(cache_dir, cd, entry)
+    return None if points is None else [pt["t"] if pt else None for pt in points]
+
+
+def age_minutes(entry: datetime, t: int | None) -> float | None:
+    return None if t is None else (int(entry.timestamp()) - t) / 60
