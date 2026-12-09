@@ -1,0 +1,119 @@
+import json
+
+import pytest
+
+from pmscan.research.trials import (
+    RegistryError,
+    TrialRegistry,
+    benjamini_hochberg,
+    family_of,
+    git_state,
+    significance_bar,
+)
+
+
+def add(reg: TrialRegistry, hypothesis: str = "H2", split: str = "train", **kw) -> dict:
+    args = dict(hypothesis=hypothesis, strategy="s", params={"k": 1}, split=split, fingerprint="abc",
+                costs={"added": 0.02, "fee_rate": 0.01}, n_bets=10, headline={"profit": -1.0})
+    return reg.append(**(args | kw))
+
+
+def test_append_records_every_field(tmp_path):
+    reg = TrialRegistry(tmp_path / "trials.jsonl")
+    t = add(reg)
+    assert {"trial_id", "hypothesis", "family", "ts", "git_commit", "git_dirty", "strategy", "params", "split",
+            "fingerprint", "costs", "n_bets", "headline"} <= set(t)
+    assert t["trial_id"] == "T00001"
+    assert t["ts"].endswith("+00:00")
+    assert reg.trials() == [t]
+
+
+def test_ids_are_sequential(tmp_path):
+    reg = TrialRegistry(tmp_path / "trials.jsonl")
+    assert [add(reg)["trial_id"] for _ in range(3)] == ["T00001", "T00002", "T00003"]
+
+
+def test_appending_never_changes_earlier_bytes(tmp_path):
+    path = tmp_path / "trials.jsonl"
+    reg = TrialRegistry(path)
+    add(reg)
+    before = path.read_bytes()
+    add(reg, hypothesis="H4")
+    assert path.read_bytes().startswith(before)
+    assert len(path.read_bytes().splitlines()) == 2
+
+
+def test_the_only_public_writer_is_append():
+    public = {n for n in dir(TrialRegistry) if not n.startswith("_")}
+    assert public == {"append", "trials", "counts", "count", "verify"}
+
+
+def test_returned_trials_are_copies(tmp_path):
+    reg = TrialRegistry(tmp_path / "trials.jsonl")
+    add(reg)
+    reg.trials()[0]["headline"]["profit"] = 1e9
+    assert reg.trials()[0]["headline"]["profit"] == -1.0
+
+
+@pytest.mark.parametrize("edit", ["change", "drop", "swap"])
+def test_edits_outside_the_api_are_detected(tmp_path, edit):
+    path = tmp_path / "trials.jsonl"
+    reg = TrialRegistry(path)
+    for h in ("H2", "H3", "H4"):
+        add(reg, hypothesis=h)
+    lines = path.read_text(encoding="utf-8").splitlines()
+    if edit == "change":
+        rec = json.loads(lines[0])
+        rec["headline"]["profit"] = 99.0
+        lines[0] = json.dumps(rec, sort_keys=True)
+    elif edit == "drop":
+        del lines[1]
+    else:
+        lines[1], lines[2] = lines[2], lines[1]
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    with pytest.raises(RegistryError, match="edited"):
+        reg.verify()
+    with pytest.raises(RegistryError):
+        add(reg)
+
+
+def test_holdout_split_is_refused(tmp_path):
+    reg = TrialRegistry(tmp_path / "trials.jsonl")
+    with pytest.raises(RegistryError, match="split"):
+        add(reg, split="holdout")
+    assert reg.trials() == []
+
+
+def test_counts_per_family(tmp_path):
+    reg = TrialRegistry(tmp_path / "trials.jsonl")
+    for h in ("H2", "H2", "H2.fast", "H4", "H4.longshot.v2"):
+        add(reg, hypothesis=h)
+    assert reg.counts() == {"H2": 3, "H4": 2}
+    assert reg.count("H2.anything") == 3
+    assert reg.count("H5") == 0
+    assert family_of("H4.longshot.v2") == "H4"
+
+
+def test_bar_rises_with_trials():
+    bars = [significance_bar(n) for n in (1, 2, 5, 20, 100, 1000)]
+    assert bars[0].p_max == pytest.approx(0.05)
+    assert bars[0].z_min == pytest.approx(1.6449, abs=1e-4)
+    assert all(a.z_min < b.z_min for a, b in zip(bars, bars[1:]))
+    assert all(a.p_max > b.p_max for a, b in zip(bars, bars[1:]))
+    assert significance_bar(20).p_max == pytest.approx(0.0025)
+    with pytest.raises(ValueError):
+        significance_bar(0)
+
+
+def test_benjamini_hochberg():
+    # Sorted p: .001 .008 .039 .041 .042 .06 .074 .205; bars at q=.05: .00625 .0125 .01875 .025 ...
+    p = [0.039, 0.001, 0.205, 0.008, 0.041, 0.06, 0.042, 0.074]
+    assert benjamini_hochberg(p, 0.05) == [False, True, False, True, False, False, False, False]
+    # Step-up: a p above its own bar still passes if a later rank passes.
+    assert benjamini_hochberg([0.03, 0.04], 0.05) == [True, True]
+    assert benjamini_hochberg([0.5, 0.9], 0.05) == [False, False]
+    assert benjamini_hochberg([], 0.05) == []
+
+
+def test_git_state_outside_a_repo(tmp_path):
+    assert git_state(tmp_path) == (None, None)
