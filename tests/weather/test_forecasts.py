@@ -5,7 +5,7 @@ import httpx
 import pytest
 
 from conftest import load_fixture
-from pmscan.http import Http
+from pmscan.http import Http, RequestFailed
 from pmscan.rawio import write_json_atomic
 from pmscan.weather.forecasts import (
     QuotaExhausted,
@@ -233,3 +233,25 @@ async def test_daily_429_raises_quota(tmp_path):
     async with Http(CFG, transport=transport) as http:
         with pytest.raises(QuotaExhausted):
             await forecasts.ensure_with_waits(http, tmp_path, KORD, utc(2026, 6, 30, 23), utc(2026, 12, 8))
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("change", [{"utc_offset_seconds": 3600}, {"hourly_units": {"temperature_2m": "°F"}},
+                                    {"utc_offset_seconds": None}])
+async def test_reply_that_isnt_gmt_and_celsius_is_refused(tmp_path, change):
+    body = {**SINGLE_RUN, **change}
+    transport, _ = serve(lambda req: httpx.Response(200, json=body))
+    async with Http(CFG, transport=transport) as http:
+        with pytest.raises(RequestFailed, match="isn't GMT and °C"):
+            await ensure_forecast(http, tmp_path, KORD, utc(2026, 6, 30, 23), now=utc(2026, 12, 8))
+    assert not any(tmp_path.rglob("*.json"))
+
+
+@pytest.mark.anyio
+async def test_a_refused_reply_counts_as_a_failed_download(tmp_path):
+    body = {**SINGLE_RUN, "utc_offset_seconds": -21600}
+    transport, _ = serve(lambda req: httpx.Response(200, json=body))
+    async with Http(CFG, transport=transport) as http:
+        counts = await download_forecasts(http, tmp_path, [(KORD, utc(2026, 6, 30, 23))], now=utc(2026, 12, 8),
+                                          max_calls=None)
+    assert counts["failed"] == 1

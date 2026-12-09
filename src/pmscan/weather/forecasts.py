@@ -106,6 +106,10 @@ async def _fetch(http: Http, st: Station, run: datetime) -> dict:
         if e.status == 400 and "not available" in (e.body or ""):
             return {"unavailable": e.body}
         raise
+    offset, unit = body.get("utc_offset_seconds"), (body.get("hourly_units") or {}).get("temperature_2m")
+    if offset != 0 or unit != "°C":  # daily_high reads the times as GMT and the values as °C
+        raise RequestFailed(f"open-meteo reply for {st.code} run {run:%Y-%m-%dT%H} isn't GMT and °C "
+                            f"(utc_offset_seconds={offset!r}, temperature_2m unit={unit!r})")
     return {"time": body["hourly"]["time"], "temperature_2m": body["hourly"]["temperature_2m"]}
 
 

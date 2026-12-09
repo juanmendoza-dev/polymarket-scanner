@@ -80,7 +80,8 @@ def live_api(ask=0.10, tail_ask=None, meta_status=200):
             return tz_reply(req)
         if host == "single-runs-api.open-meteo.com":
             fc = hourly(datetime.fromisoformat(p["run"]))
-            return httpx.Response(200, json={"hourly": fc})
+            return httpx.Response(200, json={"utc_offset_seconds": 0, "hourly_units": {"temperature_2m": "°C"},
+                                             "hourly": fc})
         if host == "clob.polymarket.com" and req.url.path == "/books":
             ids = [t["token_id"] for t in json.loads(req.content)]
             return httpx.Response(
