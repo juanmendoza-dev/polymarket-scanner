@@ -202,6 +202,7 @@ def write_summary(out_dir: Path, bets: list[dict], bets_4c: list[dict], rows: li
         lines += [*meta["provenance"], ""]
 
     if v == INCOMPLETE:
+        funnel = [(k, n) for k, n in funnel if not k.startswith("bets at")]  # how many bets is a result too
         lines += [
             f"## Verdict: **{INCOMPLETE}**",
             "",

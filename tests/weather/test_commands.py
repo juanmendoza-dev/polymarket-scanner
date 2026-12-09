@@ -128,6 +128,7 @@ def test_complete_cache_gives_a_verdict(tmp_path):
     assert f"## Verdict: **{v}**" in text
     assert "| forecast runs not downloaded | 0 |" in text
     assert "| 2026-06 | 30 | 30 | 30 |" in text  # coverage by month
+    assert "| bets at 2c added cost |" in text
     assert (tmp_path / "backtest" / "bets.csv").exists()
 
 
@@ -143,6 +144,8 @@ def test_missing_forecast_file_means_no_verdict(tmp_path):
     assert not any(w in text for w in VERDICT_WORDS)
     assert "| forecast runs not downloaded | 1 |" in text
     assert "profit per bet" not in text and "## By month" not in text and "Brier" not in text  # no results at all
+    assert "bets at" not in text  # not even how many bets the rule placed
+    assert "| test days (priced, after warm-up) |" in text  # the sample size stays
     assert not (tmp_path / "backtest" / "bets.csv").exists()  # stale results removed
 
 
