@@ -11,6 +11,7 @@ from pathlib import Path
 from pmscan.http import GAMMA, Http
 from pmscan.rawio import read_json, write_json_atomic
 
+REQUESTED = "_series_requested"  # added in memory by download_events; cached files are left as fetched
 STATION_RE = re.compile(r"(?:ids=|site=|wunderground\.com/history/daily/\S*?/)([A-Za-z]{4})\b")
 
 _NUM = r"(-?\d+)"
@@ -87,6 +88,46 @@ def _bucket(m: dict, closed: bool) -> Bucket:
     return Bucket(m["groupItemTitle"], lo, hi, unit, str(token), won)
 
 
+def event_series(raw: dict) -> str | None:
+    """The series slug that was asked for (set by download_events), else the payload's own."""
+    return raw.get(REQUESTED) or raw.get("seriesSlug")
+
+
+def _sources(raw: dict) -> list[dict]:
+    return [raw, *(raw.get("markets") or [])]
+
+
+def event_text(raw: dict) -> str:
+    """Resolution source and description of the event and its markets."""
+    return " ".join(f"{src.get('resolutionSource') or ''} {src.get('description') or ''}" for src in _sources(raw))
+
+
+def event_station(raw: dict) -> str | None:
+    """First station code found, looking at the event, then each market."""
+    for src in _sources(raw):
+        station = station_from_text(f"{src.get('resolutionSource') or ''} {src.get('description') or ''}")
+        if station:
+            return station
+    return None
+
+
+def station_table(raws: list[dict], start: date) -> list[dict]:
+    """Per series and station: first and last target date, how many events, and how many of those don't show the
+    code as an upper-case word anywhere in their text (a regex misparse like /daily/pe/lima/SPJC -> LIMA)."""
+    rows: dict[tuple, dict] = {}
+    for raw in raws:
+        day = raw.get("eventDate")
+        if not day or day < start.isoformat():
+            continue
+        code = event_station(raw)
+        key = (event_series(raw) or "", code or "")
+        r = rows.setdefault(key, {"series": key[0], "station": code, "first": day, "last": day, "events": 0, "flagged": 0})
+        r["first"], r["last"] = min(r["first"], day), max(r["last"], day)
+        r["events"] += 1
+        r["flagged"] += bool(code) and not re.search(rf"\b{code}\b", event_text(raw))
+    return [rows[k] for k in sorted(rows)]
+
+
 def parse_event(raw: dict, closed: bool) -> CityDay:
     if not raw.get("eventDate"):
         raise Skip("no target date")
@@ -104,19 +145,14 @@ def parse_event(raw: dict, closed: bool) -> CityDay:
     if closed and sum(b.won for b in buckets) != 1:
         raise Skip("no single winner")
 
-    station = None
-    for src in [raw, *markets]:
-        station = station_from_text(f"{src.get('resolutionSource') or ''} {src.get('description') or ''}")
-        if station:
-            break
-
+    station = event_station(raw)
     closed_times = [t for t in (_ts(x.get("closedTime")) for x in [raw, *markets]) if t]
     schedule = (markets[0].get("feeSchedule") or {}) if markets else {}
     fee_rate = schedule.get("rate")
     if fee_rate is None and markets and markets[0].get("feesEnabled") is False:
         fee_rate = 0.0
     return CityDay(
-        series=raw.get("seriesSlug"),
+        series=event_series(raw),
         slug=raw["slug"],
         target=date.fromisoformat(raw["eventDate"]),
         station=station,
@@ -127,14 +163,21 @@ def parse_event(raw: dict, closed: bool) -> CityDay:
 
 
 def clean(raws: list[dict], start: date, closed: bool) -> tuple[list[CityDay], Counter]:
-    """Parse events on/after `start`, drop arch- twins, skip still-ambiguous duplicates. Returns (days, skip counts)."""
+    """Parse events on/after `start`, drop repeats of the same event id, drop arch- twins, skip still-ambiguous
+    duplicates. Returns (days, skip counts)."""
     skips: Counter = Counter()
     groups: dict[tuple, list[CityDay]] = defaultdict(list)
+    seen_ids = set()
     for raw in raws:
         hint = raw.get("eventDate") or (raw.get("endDate") or "")[:10]
         if not hint or hint < start.isoformat():
             skips["before start"] += 1
             continue
+        if raw.get("id") is not None:
+            if raw["id"] in seen_ids:  # the same event twice (paging shifted); keep the first
+                skips["duplicate id"] += 1
+                continue
+            seen_ids.add(raw["id"])
         try:
             cd = parse_event(raw, closed)
         except Skip as e:
@@ -157,12 +200,13 @@ def clean(raws: list[dict], start: date, closed: bool) -> tuple[list[CityDay], C
 
 
 async def download_events(http: Http, series: list[str], cache_dir: Path, closed: bool, refresh: bool) -> list[dict]:
-    """All events of each series. Closed events are cached per series; open ones always fetched fresh."""
+    """All events of each series, each tagged with the series slug asked for. Closed events are cached per
+    series (as fetched, untagged); open ones always fetched fresh."""
     out = []
     for slug in series:
         path = cache_dir / "events" / "closed" / f"{slug}.json"
         if closed and path.exists() and not refresh:
-            out.extend(read_json(path))
+            out.extend({**e, REQUESTED: slug} for e in read_json(path))
             continue
         events, offset = [], 0
         while True:
@@ -174,5 +218,5 @@ async def download_events(http: Http, series: list[str], cache_dir: Path, closed
             offset += 100
         if closed:
             write_json_atomic(path, events)
-        out.extend(events)
+        out.extend({**e, REQUESTED: slug} for e in events)
     return out

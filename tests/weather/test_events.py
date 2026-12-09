@@ -8,7 +8,16 @@ import pytest
 
 from conftest import load_fixture
 from pmscan.http import Http
-from pmscan.weather.events import Skip, clean, download_events, parse_event, parse_label, station_from_text
+from pmscan.weather.events import (
+    REQUESTED,
+    Skip,
+    clean,
+    download_events,
+    parse_event,
+    parse_label,
+    station_from_text,
+    station_table,
+)
 from test_http import CFG
 
 CHICAGO, LONDON = load_fixture("weather/closed_events.json")
@@ -136,6 +145,7 @@ def test_clean_filters_before_start_and_counts_skips():
     bad = copy.deepcopy(CHICAGO)
     bad["markets"][0]["groupItemTitle"] = "weird"
     bad["eventDate"] = "2026-11-17"
+    bad["id"] = "bad"
     days, skips = clean([CHICAGO, LONDON, bad], date(2026, 5, 1), closed=True)
     assert [d.slug for d in days] == [CHICAGO["slug"]]
     assert skips["before start"] == 1
@@ -179,3 +189,45 @@ async def test_open_events_are_not_cached(tmp_path):
     assert len(calls) == 2
     assert calls[0].url.params["closed"] == "false"
     assert not (tmp_path / "events").exists()
+
+
+def test_same_event_twice_is_one_city_day():
+    """If paging shifts and Gamma returns an event twice, keep one copy instead of dropping both as ambiguous."""
+    days, skips = clean([CHICAGO, copy.deepcopy(CHICAGO)], date(2026, 4, 3), closed=True)
+    assert [d.slug for d in days] == [CHICAGO["slug"]]
+    assert skips == {"duplicate id": 1}
+
+
+def test_series_is_the_one_requested():
+    raw = copy.deepcopy(CHICAGO)
+    raw.pop("seriesSlug")
+    assert parse_event({**raw, REQUESTED: "chicago-daily-weather"}, closed=True).series == "chicago-daily-weather"
+    assert parse_event({**CHICAGO, REQUESTED: "other"}, closed=True).series == "other"
+    assert parse_event(CHICAGO, closed=True).series == "chicago-daily-weather"  # falls back to the payload
+
+
+@pytest.mark.anyio
+async def test_download_tags_events_with_the_requested_series_cached_or_not(tmp_path):
+    transport, _ = serve_events({"a-daily-weather": [[{"id": "1", "slug": "e1"}]]})
+    async with Http(CFG, transport=transport) as http:
+        fresh = await download_events(http, ["a-daily-weather"], tmp_path, closed=True, refresh=False)
+        cached = await download_events(http, ["a-daily-weather"], tmp_path, closed=True, refresh=False)
+    assert fresh == cached == [{"id": "1", "slug": "e1", REQUESTED: "a-daily-weather"}]
+    on_disk = json.loads((tmp_path / "events" / "closed" / "a-daily-weather.json").read_text(encoding="utf-8"))
+    assert on_disk == [{"id": "1", "slug": "e1"}]  # the cache file stays as fetched
+
+
+def test_station_table_flags_a_misparsed_code():
+    lima = copy.deepcopy(LONDON)
+    lima["id"], lima["slug"], lima["eventDate"], lima["seriesSlug"] = "9", "lima", "2026-05-01", "lima-daily-weather"
+    lima["resolutionSource"] = "https://www.wunderground.com/history/daily/pe/lima/SPJC"
+    lima["description"] = "Highest temperature recorded at Jorge Chavez International Airport (SPJC)."
+    for m in lima["markets"]:
+        m["resolutionSource"], m["description"] = "", ""
+    rows = station_table([CHICAGO, LONDON, lima], date(2026, 4, 3))
+    by_series = {r["series"]: r for r in rows}
+    assert by_series["lima-daily-weather"]["station"] == "LIMA"
+    assert by_series["lima-daily-weather"]["flagged"] == 1
+    assert by_series["chicago-daily-weather"] == {"series": "chicago-daily-weather", "station": "KORD",
+                                                  "first": "2026-11-16", "last": "2026-11-16", "events": 1, "flagged": 0}
+    assert by_series["london-daily-weather"]["flagged"] == 0

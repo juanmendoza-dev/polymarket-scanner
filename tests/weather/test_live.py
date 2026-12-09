@@ -36,7 +36,7 @@ def closed_history(cache, days=35, last=date(2026, 12, 5)):
     for k in range(days):
         target = last - timedelta(days=k)
         e = copy.deepcopy(CHICAGO)
-        e["slug"] = f"chicago-{target}"
+        e["slug"] = e["id"] = f"chicago-{target}"
         e["eventDate"] = str(target)
         closed = datetime.combine(target + timedelta(days=1), time(8), tzinfo=UTC).isoformat()
         e["closedTime"] = closed
