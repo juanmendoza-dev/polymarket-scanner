@@ -10,16 +10,17 @@ Legend: `[x]` done, `[~]` in progress, `[ ]` not started, `[?]` unknown (needs c
 
 ## Where we are right now
 
-- Harness fixes are built (21 steps, 302 offline tests). Agent 1's independent review of them is **next**.
+- Harness fixes are built and reviewed twice. Review 04 said "fix first" for test and Windows reasons only; those fixes are in (`docs/handoff/05-implementation-summary.md`, 312 offline tests green on the Mac).
+- The harness is ready for the PC: tests green there, `datacheck`, the U decisions, then the one backtest run.
 - **Nobody has seen a backtest verdict.** Keep it that way until the unseal step in Phase 3.
 - State of the forecast download and `data/` on the PC: unknown.
 
 ## Next actions (in order)
 
-1. [ ] Paste `docs/handoff/agent1-prompt.md` to Agent 1. It reviews the harness and writes `agent2-prompt.md`.
-2. [ ] Read `docs/handoff/04-review-findings.md`. If the verdict is "Fix first", paste `agent2-prompt.md` to Agent 2.
-3. [ ] Decide U2, U3, U7 (see Phase 3).
-4. [ ] At the PC: `git pull`, `uv sync`, finish the cache download, run `uv run pmscan datacheck`, record the numbers here.
+1. [ ] At the PC: `git pull`, `uv sync`, `uv run pytest`. It must be green there (the real test of the Windows and golden-tolerance fixes).
+2. [ ] At the PC: finish the cache download, run `uv run pmscan datacheck`, record the numbers here (list in Phase 3). If "seriesSlug differs" isn't "none", R3's price-file fallback (step 7 in `agent2-prompt.md`) comes first.
+3. [ ] Decide U2, U3, U6, U7 (see Phase 3).
+4. [ ] Tag `harness-v1`, run `pmscan backtest` once.
 
 ## Blocked / waiting
 
@@ -60,6 +61,8 @@ Legend: `[x]` done, `[~]` in progress, `[ ]` not started, `[?]` unknown (needs c
 - [x] Agent 1's blind review: 18 findings, two critical (cost model vs real ask prices; early-close filter that selected on the outcome). `docs/handoff/01-review-findings.md`.
 - [x] Agent 2's fixes, 21 steps in tiers A-C: golden test, independent leak tests (all 15 mutations caught), outcome-dependent filter removed, no-verdict-on-incomplete-data, `pmscan datacheck`, cost curve, placebo, calibration, engine seam. 302 offline tests green; rule and model math untouched. `docs/handoff/03-implementation-summary.md`.
 - [x] Handoff prompt for the next review: `docs/handoff/agent1-prompt.md`.
+- [x] Agent 1's review of the fixes (R1-R9): no leak, rule and model untouched, but two test problems would turn the suite red on Windows. `docs/handoff/04-review-findings.md`.
+- [x] Agent 2's fixes for review 04: golden test tolerates optimizer noise (1e-5 on fitted values, picks exact), datacheck test writes a path Windows TOML can read, held-back summary drops the bet count, tests for N4/N7/N15/N27 and an early-close day in the leak test, price-file holes shown in summary and datacheck. 312 tests. R3 (price-file fallback) waits for datacheck. `docs/handoff/05-implementation-summary.md`.
 
 ---
 
@@ -79,13 +82,14 @@ Legend: `[x]` done, `[~]` in progress, `[ ]` not started, `[?]` unknown (needs c
 - [x] Spec, plan and code: `backtest`, `check`, `score`.
 - [x] Harness review by Agent 1 (findings F1-F18): `docs/handoff/01-review-findings.md`.
 - [x] Harness fixes by Agent 2, tiers A-C: `docs/handoff/03-implementation-summary.md`.
-- [ ] Independent review of those fixes by Agent 1: `docs/handoff/04-review-findings.md`.
-- [ ] Any fixes from that review, by Agent 2: `docs/handoff/05-implementation-summary.md`.
+- [x] Independent review of those fixes by Agent 1: `docs/handoff/04-review-findings.md`.
+- [x] Any fixes from that review, by Agent 2: `docs/handoff/05-implementation-summary.md`.
+- [ ] `uv run pytest` green on the PC (Windows).
 
 ## Phase 3: Weather edge test, verdict
 
 - [?] Forecast cache complete on the PC (about 12,000 calls; resumable).
-- [ ] `pmscan datacheck` run on the PC; numbers recorded in the log below (early-close days by winning bucket, price-age shares, coverage by month, resolution sources, forecast run used).
+- [ ] `pmscan datacheck` run on the PC; numbers recorded in the log below (early-close days by winning bucket, price-age shares, coverage by month, price files with holes and unpriced days by winning bucket, resolution sources, forecast run used, the "seriesSlug differs" line, and the "station not found" / "no station" / "no single winner" funnel rows).
 - [ ] Decisions made before unsealing:
   - [ ] U2: should the verdict use the week-block range, and a minimum sample?
   - [ ] U3: which dates are reserved as a holdout?
@@ -150,6 +154,8 @@ Legend: `[x]` done, `[~]` in progress, `[ ]` not started, `[?]` unknown (needs c
 | 2026-12-09 | No GPU rental until a baseline verdict exists | a better forecast only matters if prices lag forecasts |
 | 2026-12-09 | Search many ideas only with a trial log and a sealed holdout | testing thousands of strategies on the same data guarantees false winners; live forward data is the one holdout that can't be burned |
 | 2026-12-09 | No automated order placement for now | project is read-only on purpose; needs eligibility, risk limits and a kill switch first |
+| 2026-12-09 | Golden test compares fitted values within 1e-5; picks, days and prices stay exact | optimizer noise across machines measured at about 1e-7; the closest pick margin in the golden worlds is 6.7e-4 |
+| 2026-12-09 | Price-file holes are shown, not gating; R3 fallback only if datacheck shows mismatches | whether holes should block the verdict is the user's call; no point coding a fallback for a case that may not exist |
 
 ## Progress log
 
@@ -158,6 +164,7 @@ Legend: `[x]` done, `[~]` in progress, `[ ]` not started, `[?]` unknown (needs c
 | 2026-12-07 | PC (assumed) | Scanner and weather edge test specs, plans and code built |
 | 2026-12-08 | PC (assumed) | First full scan; tuning from its results |
 | 2026-12-09 | Mac | Set up AGENTS.md, CLAUDE.md, line endings; Mac env verified (219 tests); Agent 1 review (F1-F18); Agent 2 built 21 steps (302 tests); roadmap created |
+| 2026-12-09 | Mac | Agent 1 review 04 (R1-R9, fix first for test reasons); Agent 2 fixed R1, R2, R4, R5, R6, R8 (312 tests). Mutation check: only the intended changes; frozen files and golden JSON unchanged. No cache on the Mac, so datacheck and R3 wait for the PC |
 
 ## How to keep this useful
 

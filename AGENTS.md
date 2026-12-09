@@ -63,8 +63,8 @@ Always go through `uv run` so the right environment is used. Don't call `python`
 Update this section when direction changes, and keep it short.
 
 - Scanner: done, first run findings are in spec section 17.
-- Weather edge test: `backtest`, `check`, `score`, `datacheck` implemented. Harness review and fixes done 2026-12-09 (`docs/handoff/01`-`03`); the early-close filter was replaced (it used hindsight). Nobody has read a verdict yet.
+- Weather edge test: `backtest`, `check`, `score`, `datacheck` implemented. Harness review and fixes done 2026-12-09 (`docs/handoff/01`-`03`); the early-close filter was replaced (it used hindsight). Second review (04) and its fixes done the same day (`docs/handoff/05-implementation-summary.md`): golden test tolerates optimizer noise, the datacheck test runs on Windows, more leak tests. Nobody has read a verdict yet.
 - Unconfirmed: whether the forecast download finished. `data/` isn't on the Mac. Checklist for the PC: `docs/next-steps.md`.
-- Before the one backtest run: run `pmscan datacheck` on the machine with `data/cache/`, and the user answers the open decisions U1-U8 in `docs/handoff/03-implementation-summary.md` (verdict statistics, holdout, venue list, NWS CLI days, when to unseal).
+- Before the one backtest run, on the PC (the checklist at the end of `05-implementation-summary.md`): `uv run pytest` green there (the real test of the Windows fixes), `pmscan datacheck` read (including the "seriesSlug differs" line: if it isn't "none", R3's price-file fallback is needed first), and the user settles U2, U3, U6 and U7 from `docs/handoff/03-implementation-summary.md` (verdict statistics, holdout, NWS CLI days, venue list).
 - Open question: which venue the user can trade on (polymarket.com bars US-located traders from trading; Polymarket US lists far fewer weather cities). Write the tradeable city list down before reading per-city numbers.
-- Next: finish the download, `datacheck`, decide U1-U8, tag the commit (e.g. `harness-v1`), run `pmscan backtest` once and read the verdict. Paper trade with `check` only if it's promising.
+- Next: on the PC, `pytest`, finish the download, `datacheck`, settle U2, U3, U6 and U7, tag the commit (`harness-v1`), run `pmscan backtest` once and read the verdict. Paper trade with `check` only if it's promising.
