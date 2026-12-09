@@ -6,8 +6,13 @@ import pytest
 
 from conftest import load_fixture
 from pmscan.http import Http
+from pmscan.rawio import read_json, write_json_atomic
+from pmscan.weather.backtest import assemble, score_days
+from pmscan.weather.commands import missing_counts
 from pmscan.weather.events import parse_event
-from pmscan.weather.prices import age_minutes, download_prices, load_price_times, load_prices, price_at
+from pmscan.weather.prices import (age_minutes, download_prices, load_price_points, load_price_times, load_prices,
+                                   price_at)
+from test_backtest import STATIONS, build
 from test_http import CFG
 
 LONDON = parse_event(load_fixture("weather/closed_events.json")[1], closed=True)
@@ -93,3 +98,26 @@ def test_price_times_line_up_with_prices_and_give_ages(tmp_path):
     assert age_minutes(LONDON_ENTRY, times[1]) == 90
     assert age_minutes(LONDON_ENTRY, None) is None
     assert load_price_times(tmp_path / "nothing", LONDON, LONDON_ENTRY) is None
+
+
+def test_price_file_saved_for_another_entry_is_not_used(tmp_path):
+    """A price file fetched for a different entry time (if entry timing ever changes) isn't this entry's prices.
+    It counts as not downloaded, so the backtest refetches it, and until then gives no verdict."""
+    path = tmp_path / "prices" / LONDON.series / f"{LONDON.target}.json"
+    entry_ts = int(LONDON_ENTRY.timestamp())
+    write_json_atomic(path, {"entry_ts": entry_ts, "history": HISTORY["history"]})
+    assert load_price_points(tmp_path, LONDON, LONDON_ENTRY) is not None
+    write_json_atomic(path, {"entry_ts": entry_ts - 3600, "history": HISTORY["history"]})
+    assert load_price_points(tmp_path, LONDON, LONDON_ENTRY) is None
+
+    cache = tmp_path / "cache"
+    days = build(cache, ["KAAA"] * 33)  # day 32 is past warm-up, so it reaches the price check
+    day_path = cache / "prices" / "s" / f"{days[32].target}.json"
+    body = read_json(day_path)
+    body["entry_ts"] -= 3600  # same points, which would still give the right mids if the check were off
+    write_json_atomic(day_path, body)
+    assembled, skips = assemble(days, STATIONS, cache)
+    scored, score_skips = score_days(assembled)
+    assert score_skips["prices not downloaded"] == 1
+    assert [s.day.cd.slug for s in scored] == [days[31].slug]
+    assert missing_counts(skips, assembled, {})["price files not downloaded"] == 1

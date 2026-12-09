@@ -256,14 +256,16 @@ def test_forbidden_inputs_change_nothing(world):
 
 @pytest.mark.parametrize("city", [c.series for c in CITIES])
 def test_boundary_days_one_minute_either_side_of_entry(world, city):
-    """Y resolves one minute before X's entry and must count; Z one minute after and must not. Both are late
-    resolutions of earlier days (X-3, X-2), so their own day had ended and no early-close rule can drop them."""
+    """Y resolves one minute before X's entry and must count; Z one minute after and must not; W exactly at entry,
+    to the second, must not either (the outcome wasn't out yet when the trader decided). All three are late
+    resolutions of earlier days (X-3, X-2, X-4), so their own day had ended and no early-close rule can drop them."""
     group = _group(world, city)
     x = group[-5]
     entry = world.entry[x.slug]
-    y, z = group[-8], group[-7]
+    y, z, w = group[-8], group[-7], group[-9]
     timed = [replace(cd, resolved_at=entry - timedelta(minutes=1)) if cd is y
-             else replace(cd, resolved_at=entry + timedelta(minutes=1)) if cd is z else cd for cd in group]
+             else replace(cd, resolved_at=entry + timedelta(minutes=1)) if cd is z
+             else replace(cd, resolved_at=entry) if cd is w else cd for cd in group]
     _, base, _ = run_all(world, timed)
     probs = _scored(base, x.slug).probs
     assert _scored(base, x.slug).n_past == sum(1 for cd in timed if cd.resolved_at < entry)
@@ -274,6 +276,10 @@ def test_boundary_days_one_minute_either_side_of_entry(world, city):
 
     flip_z = [_flip(cd) if cd.slug == z.slug else cd for cd in timed]
     _, got, _ = run_all(world, flip_z)
+    assert _scored(got, x.slug).probs == probs
+
+    flip_w = [_flip(cd) if cd.slug == w.slug else cd for cd in timed]
+    _, got, _ = run_all(world, flip_w)
     assert _scored(got, x.slug).probs == probs
 
 

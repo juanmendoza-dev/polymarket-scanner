@@ -76,13 +76,18 @@ def test_write_summary(tmp_path):
 
 
 def test_ranges_dont_depend_on_bet_order():
+    """Continuous profits, 1-4 bets on each of 60 dates (9 weeks), so every date and week total is different and
+    resampling clusters in another order would give another range. Equal up to the last bits only: a date's total
+    is summed in the order its bets come in."""
     import random
 
-    bets = [bet(date(2026, 6, 1) + timedelta(days=d), p) for d in range(60) for p in ((3.0, -2.0) if d % 4 else (-2.0,))]
+    rng = random.Random(7)
+    bets = [bet(date(2026, 6, 1) + timedelta(days=d), rng.gauss(0.0, 2.0))
+            for d in range(60) for _ in range(rng.randint(1, 4))]
     shuffled = bets[:]
     random.Random(1).shuffle(shuffled)
-    assert bootstrap_range(shuffled) == bootstrap_range(bets)
-    assert block_bootstrap_range(shuffled) == block_bootstrap_range(bets)
+    assert bootstrap_range(shuffled) == pytest.approx(bootstrap_range(bets), rel=1e-12, abs=0)
+    assert block_bootstrap_range(shuffled) == pytest.approx(block_bootstrap_range(bets), rel=1e-12, abs=0)
 
 
 def test_week_blocks_are_wider_when_profits_run_in_streaks():
