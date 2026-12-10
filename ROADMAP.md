@@ -114,7 +114,7 @@ Legend: `[x]` done, `[~]` in progress, `[ ]` not started, `[?]` unknown (needs c
 
 ## Phase 4: Paper trading (only if Phase 3 says promising or unclear)
 
-- [ ] Design doc: frozen rule version, sample size from a power calculation, what to log (ask, depth, timestamps, data age, would-it-fill), comparison to the backtest, kill criteria, no early stopping.
+- [x] Design doc written (`docs/paper-test-design.md`): frozen rule version, sample size from a power calculation, what to log (ask, depth, timestamps, data age, would-it-fill), comparison to the backtest, kill criteria, no early stopping.
 - [ ] Run `pmscan check` daily and `pmscan score` after resolution, for the planned length.
 - [ ] Compare paper against backtest on the same measures.
 
@@ -127,7 +127,7 @@ Legend: `[x]` done, `[~]` in progress, `[ ]` not started, `[?]` unknown (needs c
 
 ## Side tracks
 
-**Hypothesis backlog** (`docs/hypotheses.md`, not written yet). Each entry gets its sentence, reference price, entry rule, cost to beat and kill criteria before any data.
+**Hypothesis backlog** (`docs/hypotheses.md`, written: H1-H6 and the stop rule; kill criteria for H2-H6 wait for the user's approval). Each entry gets its sentence, reference price, entry rule, cost to beat and kill criteria before any data.
 - [ ] Day-before forecast vs price (this is the weather test above)
 - [ ] How fast prices react after a new forecast run
 - [ ] Same-day observed temperatures
@@ -141,9 +141,9 @@ Legend: `[x]` done, `[~]` in progress, `[ ]` not started, `[?]` unknown (needs c
 
 **Research funnel** (finding strategies at scale without fooling ourselves). Not started; depends on the weather harness as its prototype.
 - [ ] Calibration study on historical resolved Polymarket prices (by category, price level, time to resolution), with a multiple-testing correction. Tests many "strategies" in one analysis.
-- [ ] Research harness: a strategy is one function; costs, leak checks, trial log and holdout are built in.
-- [ ] Automatic trial log; the number of trials feeds the significance bar.
-- [ ] Sealed holdout, physically out of reach of any search loop. Only the user unlocks it, and a final candidate is tested on it once.
+- [x] Research harness skeleton (synthetic data only, `src/pmscan/research/`): costs, lookahead guard, placebo, cost curve. Not wired to real data or the CLI.
+- [x] Automatic trial log (append-only, hash chain, Bonferroni/BH bars).
+- [x] Sealed holdout code (no split fixed for real data yet), physically out of reach of any search loop. Only the user unlocks it, and a final candidate is tested on it once.
 - Rules: every idea starts with a written reason the edge should exist; live forward data (paper trading) is the final holdout; expect most ideas to die.
 
 **Automation** (stages, in order; each stage waits for the one before it).
@@ -166,6 +166,8 @@ Legend: `[x]` done, `[~]` in progress, `[ ]` not started, `[?]` unknown (needs c
 | 2026-12-09 | No GPU rental until a baseline verdict exists | a better forecast only matters if prices lag forecasts |
 | 2026-12-09 | Search many ideas only with a trial log and a sealed holdout | testing thousands of strategies on the same data guarantees false winners; live forward data is the one holdout that can't be burned |
 | 2026-12-09 | No automated order placement for now | project is read-only on purpose; needs eligibility, risk limits and a kill switch first |
+| 2026-12-09 | Placebo shuffles signals within date, not outcomes | an outcome shuffle makes cheap buys look profitable |
+| 2026-12-09 | Trial log append-only with hash chain; holdout behind a hand-made unlock file | stops the search loop from burning or editing its own record |
 | 2026-12-09 | Golden test compares fitted values within 1e-5; picks, days and prices stay exact | optimizer noise across machines measured at about 1e-7; the closest pick margin in the golden worlds is 6.7e-4 |
 | 2026-12-09 | Price-file holes are shown, not gating; R3 fallback only if datacheck shows mismatches | whether holes should block the verdict is the user's call; no point coding a fallback for a case that may not exist |
 
@@ -177,6 +179,8 @@ Legend: `[x]` done, `[~]` in progress, `[ ]` not started, `[?]` unknown (needs c
 | 2026-12-08 | PC (assumed) | First full scan; tuning from its results |
 | 2026-12-09 | Mac | Set up AGENTS.md, CLAUDE.md, line endings; Mac env verified (219 tests); Agent 1 review (F1-F18); Agent 2 built 21 steps (302 tests); roadmap created |
 | 2026-12-09 | Mac | Agent 1 review 04 (R1-R9, fix first for test reasons); Agent 2 fixed R1, R2, R4, R5, R6, R8 (312 tests). Mutation check: only the intended changes; frozen files and golden JSON unchanged. No cache on the Mac, so datacheck and R3 wait for the PC |
+| 2026-12-09 | PC | Research docs and research-harness skeleton built on branch `research-harness-work` (366 tests, mutation check all caught) |
+| 2026-12-10 | Mac | Merged `research-harness-work` into main (`--no-ff`), 366 tests green. `automation-track-work` had nothing ahead. Still blind |
 | 2026-12-09 | PC | Blind prep session: pytest green on Windows (312). Cache started at 9,953 forecast files; download finished (2,013 calls, exit 0). datacheck run, numbers under Phase 3. Second scan finished. No backtest, verdict not seen |
 
 ## How to keep this useful
