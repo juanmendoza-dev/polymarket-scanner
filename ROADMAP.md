@@ -4,7 +4,7 @@ The one place to see where we are. Update it at the end of every work session, o
 
 Legend: `[x]` done, `[~]` in progress, `[ ]` not started, `[?]` unknown (needs checking on the PC).
 
-**Last updated:** 2026-12-09 (PC)
+**Last updated:** 2026-12-10 (Mac)
 
 ---
 
@@ -13,6 +13,7 @@ Legend: `[x]` done, `[~]` in progress, `[ ]` not started, `[?]` unknown (needs c
 - PC prep is done: 312 tests green on Windows, forecast cache complete, `datacheck` run (numbers under Phase 3).
 - What's left before the one backtest run is yours: look at the datacheck flags, decide U2, U3, U6 and U7, tag.
 - **No backtest verdict was seen in the prep session.** Keep it that way until the unseal step in Phase 3.
+- Research harness skeleton and docs are merged into main (366 tests green on the Mac). Synthetic data only; nothing is wired to real data yet.
 - `data/backtest.log` (4 KB, 2026-12-07 23:52) exists on the PC from before the harness fixes. Not opened; it may contain old results.
 
 ## Next actions (in order)
@@ -20,6 +21,9 @@ Legend: `[x]` done, `[~]` in progress, `[ ]` not started, `[?]` unknown (needs c
 1. [ ] Read the three datacheck flags under Phase 3 (resolution sources, flagged station events, unpriced days).
 2. [ ] Decide U2, U3, U6, U7 (see Phase 3).
 3. [ ] Tag `harness-v1`, run `pmscan backtest` once.
+4. [ ] Approve or change the proposed kill criteria for H2-H6 in `docs/hypotheses.md`.
+5. [ ] Clean up: delete remote branches `research-harness-work` and `automation-track-work` (merged / empty); on the PC run `gwt drop research-harness`.
+6. [ ] Later: fix the holdout split with `fix_split` before the H4 calibration study; second scan at a clearly different hour.
 
 ## Blocked / waiting
 
