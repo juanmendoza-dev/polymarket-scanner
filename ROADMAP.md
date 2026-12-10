@@ -23,7 +23,8 @@ Legend: `[x]` done, `[~]` in progress, `[ ]` not started, `[?]` unknown (needs c
 3. [ ] Tag `harness-v1`, run `pmscan backtest` once.
 4. [ ] Approve or change the proposed kill criteria for H2-H6 in `docs/hypotheses.md`.
 5. [ ] Clean up: delete remote branches `research-harness-work` and `automation-track-work` (merged / empty); on the PC run `gwt drop research-harness`.
-6. [ ] Later: fix the holdout split with `fix_split` before the H4 calibration study; second scan at a clearly different hour.
+6. [ ] Agent 1: blind review of the research harness (`docs/handoff/agent1-prompt.md`), then Agent 2 fixes. Roles in `docs/handoff/agents.md`.
+7. [ ] Later: fix the holdout split with `fix_split` before the H4 calibration study; second scan at a clearly different hour.
 
 ## Blocked / waiting
 
@@ -63,12 +64,12 @@ Legend: `[x]` done, `[~]` in progress, `[ ]` not started, `[?]` unknown (needs c
 **Harness review and fixes (2026-12-09)**
 - [x] Agent 1's blind review: 18 findings, two critical (cost model vs real ask prices; early-close filter that selected on the outcome). `docs/handoff/01-review-findings.md`.
 - [x] Agent 2's fixes, 21 steps in tiers A-C: golden test, independent leak tests (all 15 mutations caught), outcome-dependent filter removed, no-verdict-on-incomplete-data, `pmscan datacheck`, cost curve, placebo, calibration, engine seam. 302 offline tests green; rule and model math untouched. `docs/handoff/03-implementation-summary.md`.
-- [x] Handoff prompt for the next review: `docs/handoff/agent1-prompt.md`.
+- [x] Handoff prompt for the next review: (prompt deleted after use).
 - [x] Agent 1's review of the fixes (R1-R9): no leak, rule and model untouched, but two test problems would turn the suite red on Windows. `docs/handoff/04-review-findings.md`.
 - [x] Agent 2's fixes for review 04: golden test tolerates optimizer noise (1e-5 on fitted values, picks exact), datacheck test writes a path Windows TOML can read, held-back summary drops the bet count, tests for N4/N7/N15/N27 and an early-close day in the leak test, price-file holes shown in summary and datacheck. 312 tests. R3 (price-file fallback) waits for datacheck. `docs/handoff/05-implementation-summary.md`.
 
 **PC prep (2026-12-09)**
-- [x] Tests green on Windows, forecast download finished, `datacheck` run, stayed blind (`docs/handoff/pc-prep-prompt.md`).
+- [x] Tests green on Windows, forecast download finished, `datacheck` run, stayed blind (prompt deleted after use).
 
 ---
 
