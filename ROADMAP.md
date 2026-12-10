@@ -23,7 +23,7 @@ Legend: `[x]` done, `[~]` in progress, `[ ]` not started, `[?]` unknown (needs c
 3. [ ] Tag `harness-v1`, run `pmscan backtest` once.
 4. [ ] Approve or change the proposed kill criteria for H2-H6 in `docs/hypotheses.md`.
 5. [ ] Clean up: delete remote branches `research-harness-work` and `automation-track-work` (merged / empty); on the PC run `gwt drop research-harness`.
-6. [~] Agent 1: blind review of the research harness. Prompt written (`docs/handoff/agent1-prompt.md`), waiting for the user to paste it into a fresh Opus session; then Agent 2 fixes. Roles in `docs/handoff/agents.md`.
+6. [~] Research harness: Agent 1's review 07 and Agent 2's fixes are done (413 tests, `docs/handoff/08-implementation-summary.md`). Agent 1 re-check (medium effort) prompt is in `docs/handoff/agent1-prompt.md`, waiting for the user to paste it into a fresh session.
 7. [ ] Phase 0: check for a Polymarket US read-only API and scan both venues to compare competitiveness. Doesn't touch the backtest, so it doesn't break blindness.
 8. [ ] Later: fix the holdout split with `fix_split` before the H4 calibration study; second scan at a clearly different hour.
 
