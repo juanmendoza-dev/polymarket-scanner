@@ -23,7 +23,7 @@ Legend: `[x]` done, `[~]` in progress, `[ ]` not started, `[?]` unknown (needs c
 3. [ ] Tag `harness-v1`, run `pmscan backtest` once.
 4. [ ] Approve or change the proposed kill criteria for H2-H6 in `docs/hypotheses.md`.
 5. [ ] Clean up: delete remote branches `research-harness-work` and `automation-track-work` (merged / empty); on the PC run `gwt drop research-harness`.
-6. [ ] Agent 1: blind review of the research harness (`docs/handoff/agent1-prompt.md`), then Agent 2 fixes. Roles in `docs/handoff/agents.md`.
+6. [ ] Agent 1: blind review of the research harness (prompt pasted by hand, not kept in the repo), then Agent 2 fixes. Roles in `docs/handoff/agents.md`.
 7. [ ] Later: fix the holdout split with `fix_split` before the H4 calibration study; second scan at a clearly different hour.
 
 ## Blocked / waiting
