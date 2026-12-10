@@ -24,7 +24,8 @@ Legend: `[x]` done, `[~]` in progress, `[ ]` not started, `[?]` unknown (needs c
 4. [ ] Approve or change the proposed kill criteria for H2-H6 in `docs/hypotheses.md`.
 5. [ ] Clean up: delete remote branches `research-harness-work` and `automation-track-work` (merged / empty); on the PC run `gwt drop research-harness`.
 6. [~] Agent 1: blind review of the research harness. Prompt written (`docs/handoff/agent1-prompt.md`), waiting for the user to paste it into a fresh Opus session; then Agent 2 fixes. Roles in `docs/handoff/agents.md`.
-7. [ ] Later: fix the holdout split with `fix_split` before the H4 calibration study; second scan at a clearly different hour.
+7. [ ] Phase 0: check for a Polymarket US read-only API and scan both venues to compare competitiveness. Doesn't touch the backtest, so it doesn't break blindness.
+8. [ ] Later: fix the holdout split with `fix_split` before the H4 calibration study; second scan at a clearly different hour.
 
 ## Blocked / waiting
 
@@ -78,6 +79,12 @@ Legend: `[x]` done, `[~]` in progress, `[ ]` not started, `[?]` unknown (needs c
 - [ ] Confirm which venue you can legally trade on (polymarket.com bars US-located traders; Polymarket US is separate).
 - [ ] List which daily-temperature cities that venue offers (reported for Polymarket US: Austin, Chicago, Los Angeles, Miami, New York, Philadelphia, San Francisco, Seattle; unconfirmed).
 - [ ] Write the tradeable city list into the decision log below before reading any per-city numbers.
+- [ ] **Compare the two venues' competitiveness.** So far everything (scanner, backtest, `check`) reads Polymarket international only (`gamma-api` / `clob.polymarket.com`, set in `src/pmscan/http.py`). Nothing has looked at Polymarket US (docs: `docs.polymarket.us`). The two may have separate liquidity pools, so an edge that exists on one may not exist on the other.
+  - [ ] Find out whether Polymarket US has a public, read-only market-data API (no keys, no wallet). If it needs an account or keys, stop and ask the user.
+  - [ ] Add a US client beside `gamma.py` / `clob.py`; the venue becomes a parameter, not a copy of the pipeline. Read-only only.
+  - [ ] Scan both at the same time of day. Compare per venue: number of markets, spreads, book depth, volume, and daily-temperature coverage (which cities).
+  - [ ] Write down what "more competitive" means before looking (for example median spread and depth at the touch for the same kind of market), so the comparison can't be tuned afterwards.
+  - [ ] Any strategy verdict gets reported per venue. A profit on international data doesn't carry over to US; the US venue has no history yet, so it would start with paper trading.
 
 ## Phase 1: Scanner
 
@@ -175,6 +182,7 @@ Legend: `[x]` done, `[~]` in progress, `[ ]` not started, `[?]` unknown (needs c
 | 2026-12-09 | Trial log append-only with hash chain; holdout behind a hand-made unlock file | stops the search loop from burning or editing its own record |
 | 2026-12-09 | Golden test compares fitted values within 1e-5; picks, days and prices stay exact | optimizer noise across machines measured at about 1e-7; the closest pick margin in the golden worlds is 6.7e-4 |
 | 2026-12-09 | Price-file holes are shown, not gating; R3 fallback only if datacheck shows mismatches | whether holes should block the verdict is the user's call; no point coding a fallback for a case that may not exist |
+| 2026-12-10 | Compare Polymarket US and international before trusting any strategy; report results per venue | all work so far reads international only; separate pools may mean different competition, so a strategy can pay on one and not the other |
 
 ## Progress log
 
@@ -187,6 +195,7 @@ Legend: `[x]` done, `[~]` in progress, `[ ]` not started, `[?]` unknown (needs c
 | 2026-12-09 | PC | Research docs and research-harness skeleton built on branch `research-harness-work` (366 tests, mutation check all caught) |
 | 2026-12-10 | Mac | Merged `research-harness-work` into main (`--no-ff`), 366 tests green. `automation-track-work` had nothing ahead. Still blind |
 | 2026-12-10 | Mac | Agent 0 wrote the Agent 1 prompt for the research harness review (`docs/handoff/agent1-prompt.md`). Still blind |
+| 2026-12-10 | Mac | Noticed the scanner only covers international Polymarket; added a venue-comparison plan to Phase 0. Nothing run yet |
 | 2026-12-09 | PC | Blind prep session: pytest green on Windows (312). Cache started at 9,953 forecast files; download finished (2,013 calls, exit 0). datacheck run, numbers under Phase 3. Second scan finished. No backtest, verdict not seen |
 
 ## How to keep this useful
