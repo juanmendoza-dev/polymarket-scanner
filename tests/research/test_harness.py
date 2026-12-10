@@ -1,3 +1,6 @@
+import functools
+import hashlib
+import inspect
 import math
 import random
 from collections import Counter
@@ -564,3 +567,20 @@ def test_headline_and_report_agree(lab, edge_world):
             r.profit_per_bet, r.placebo_profit_per_bet, r.break_even)
     informative = [t["headline"]["placebo_informative"] for t in lab["registry"].trials()]
     assert informative == [True, False]
+
+
+def test_trial_records_what_it_needs(lab, edge_world, tmp_path):
+    r = run(SignalEdge(), edge_world, hypothesis="H0.synthetic", split="train", **lab)
+    run(functools.partial(buy_every_yes), edge_world, hypothesis="H0.synthetic", split="train", **lab)
+    signal_edge, partial = lab["registry"].trials()
+    assert signal_edge["status"] == "done"
+    assert signal_edge["alpha"] == 0.05
+    assert signal_edge["placebo_seed"] == 0
+    assert signal_edge["split_sha"] == lab["sealed"].split_sha and len(signal_edge["split_sha"]) == 64
+    assert signal_edge["max_quote_age"] == 90 * 60  # seconds
+    assert signal_edge["isolated"] is True
+    assert signal_edge["log_path"] == str((tmp_path / "trials.jsonl").resolve())
+    assert signal_edge["split_path"] == str((tmp_path / "split.json").resolve())
+    assert signal_edge["source_sha"] == hashlib.sha256(inspect.getsource(SignalEdge).encode("utf-8")).hexdigest()
+    assert partial["source_sha"] is None  # no source Python can find
+    assert "not the repo's data/research" in "\n".join(r.lines())  # these tests use their own paths

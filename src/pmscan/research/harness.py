@@ -16,6 +16,7 @@ What `run` does, in order:
 """
 
 import hashlib
+import inspect
 import json
 import math
 import random
@@ -50,6 +51,16 @@ def fingerprint(data: Dataset) -> str:
         + [("o", o.market_id, o.resolved_at.isoformat(), o.won) for o in data.outcomes]
     )
     return hashlib.sha256(json.dumps(rows).encode("utf-8")).hexdigest()[:16]
+
+
+def source_sha(strategy: Strategy) -> str | None:
+    """sha256 of the strategy's source (its function, or its class), so two trials with the same name and params
+    but different code can be told apart. None when Python can't find the source."""
+    target = strategy if inspect.isfunction(strategy) or inspect.ismethod(strategy) else type(strategy)
+    try:
+        return hashlib.sha256(inspect.getsource(target).encode("utf-8")).hexdigest()
+    except (OSError, TypeError):
+        return None
 
 
 def shuffle_signals(data: Dataset, seed: int = PLACEBO_SEED) -> Dataset:
@@ -287,8 +298,8 @@ def run(strategy: Strategy, data: Dataset, *, hypothesis: str, split: str, seale
     trial = registry._start(
         hypothesis=hypothesis, strategy=name, params=dict(getattr(strategy, "params", {}) or {}), split=split,
         fingerprint=fingerprint(visible), costs={"added": costs.added, "fee_rate": costs.fee_rate},
-        max_quote_age=max_quote_age.total_seconds(), isolated=isolate, alpha=ALPHA,
-        split_path=str(sealed.split_path.resolve()), split_sha=sealed.split_sha,
+        max_quote_age=max_quote_age.total_seconds(), isolated=isolate, alpha=ALPHA, placebo_seed=PLACEBO_SEED,
+        split_path=str(sealed.split_path.resolve()), split_sha=sealed.split_sha, source_sha=source_sha(strategy),
     )
     try:
         report = _evaluate(strategy, blob, visible, bettable, costs, max_quote_age, trial, registry, name)
@@ -301,7 +312,8 @@ def run(strategy: Strategy, data: Dataset, *, hypothesis: str, split: str, seale
 
 def _evaluate(strategy: Strategy, blob: bytes | None, visible: Dataset, bettable: frozenset[str], costs: Costs,
               max_quote_age: timedelta, trial: dict, registry: TrialRegistry, name: str) -> Report:
-    real, placebo = run_passes(strategy, blob, [visible, shuffle_signals(visible)], bettable, costs, max_quote_age)
+    worlds = [visible, shuffle_signals(visible, PLACEBO_SEED)]
+    real, placebo = run_passes(strategy, blob, worlds, bettable, costs, max_quote_age)
     fills = real.fills
     informative = placebo.fills != real.fills  # identical bets tell nothing, whatever the strategy read
     bets = _settle(fills, visible, costs)
