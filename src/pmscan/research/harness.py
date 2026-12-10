@@ -208,7 +208,8 @@ class Report:
         else:
             be = f"none: still positive at {self.curve[-1]['added'] * 100:.0f}c" if last is not None else "n/a (no bets)"
         placebo = (f"{self.placebo_bets} bets, {usd(self.placebo_profit_per_bet)} per bet" if self.placebo_informative
-                   else "not informative: the strategy read no signals, so the placebo is the same run")
+                   else "not informative: the placebo made exactly the same bets (the strategy reads no signals, or "
+                        "shuffling them changed nothing)")
         if self.placebo_problem:
             placebo = f"**{self.placebo_problem}** ({self.placebo_bets} bets)"
         isolation = ("isolated: true (each pass ran in a fresh interpreter)" if self.isolated else
@@ -291,7 +292,8 @@ def run(strategy: Strategy, data: Dataset, *, hypothesis: str, split: str, seale
 def _evaluate(strategy: Strategy, blob: bytes | None, visible: Dataset, bettable: frozenset[str], costs: Costs,
               max_quote_age: timedelta, trial: dict, registry: TrialRegistry, name: str) -> Report:
     real, placebo = run_passes(strategy, blob, [visible, shuffle_signals(visible)], bettable, costs, max_quote_age)
-    fills, reads = real.fills, real.reads
+    fills = real.fills
+    informative = placebo.fills != real.fills  # identical bets tell nothing, whatever the strategy read
     bets = _settle(fills, visible, costs)
     placebo_bets = _settle(placebo.fills, visible, costs)
     ages = [f.quote_age_min for f in fills]
@@ -313,7 +315,7 @@ def _evaluate(strategy: Strategy, blob: bytes | None, visible: Dataset, bettable
         "p_value": p,
         "bar_p_max": bar.p_max,
         "placebo_profit_per_bet": _per_bet(placebo_bets),
-        "placebo_informative": reads > 0,
+        "placebo_informative": informative,
         "placebo_problem": _placebo_problem(real, placebo),
         "unsettled": len(fills) - len(bets),
         "stale": real.stale,
@@ -325,7 +327,7 @@ def _evaluate(strategy: Strategy, blob: bytes | None, visible: Dataset, bettable
         trial_id=trial["trial_id"], hypothesis=trial["hypothesis"], strategy=name, split=trial["split"],
         n_bets=len(bets), staked=sum(b["size"] for b in bets), profit=headline["profit"], profit_per_bet=per_bet,
         range_dates=r_dates, range_weeks=r_weeks, n_weeks=n_weeks, p_value=p, bar=bar, placebo_bets=len(placebo_bets),
-        placebo_profit_per_bet=headline["placebo_profit_per_bet"], placebo_informative=reads > 0,
+        placebo_profit_per_bet=headline["placebo_profit_per_bet"], placebo_informative=headline["placebo_informative"],
         placebo_problem=headline["placebo_problem"], isolated=blob is not None, log_path=trial["log_path"],
         split_path=trial["split_path"],
         unsettled=headline["unsettled"], stale=real.stale, max_quote_age=max_quote_age,

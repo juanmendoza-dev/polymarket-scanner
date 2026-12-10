@@ -105,3 +105,17 @@ def test_restrict_keeps_only_those_days():
     assert [m.market_id for m in d.markets] == ["a"]
     assert {q.market_id for q in d.quotes} == {"a"}
     assert [o.market_id for o in d.outcomes] == ["a"]
+
+
+def test_signal_counter_cannot_be_faked():
+    v = view()
+    assert v.signal_reads == 0
+    assert v.signals("a", "nonexistent") == ()
+    assert v.signal_reads == 0  # asking for nothing counts nothing
+    v.signals("a", "forecast")
+    assert v.signal_reads == 2  # two signals handed out
+    with pytest.raises(AttributeError):
+        v.signal_reads = 0
+    with pytest.raises(AttributeError):
+        View(world(), T, Costs(), frozenset()).signal_reads = 1
+    assert v.signal_reads == 2

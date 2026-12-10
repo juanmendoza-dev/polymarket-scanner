@@ -60,7 +60,7 @@ class Pass:
     """What one pass over the decision times produced."""
 
     fills: list[Fill]
-    reads: int  # how often the strategy read signals
+    reads: int  # how many Signal records the strategy was handed
     stale: int  # orders not filled because their latest quote was older than max_quote_age
 
 

@@ -429,3 +429,20 @@ def test_alpha_is_recorded(lab, edge_world):
     [t] = lab["registry"].trials()
     assert t["alpha"] == 0.05 and r.bar.alpha == 0.05
     assert r.bar.p_max == pytest.approx(0.05) and t["headline"]["bar_p_max"] == pytest.approx(0.05)
+
+
+def test_noop_shuffle_is_not_informative(lab, edge_world):
+    """A signal with one value for every market of a date (a city-wide forecast copied to each bucket): shuffling it
+    within the date changes nothing, so the placebo can't say anything, even though the strategy reads it."""
+    def flat(day: date) -> float:
+        return 0.25 if day.toordinal() % 2 else 0.75
+
+    world = Dataset(edge_world.markets, edge_world.quotes,
+                    [replace(s, value=flat(edge_world.by_id[s.market_id].day)) if s.name == "forecast" else s
+                     for s in edge_world.signals], edge_world.outcomes)
+    r = run(SignalEdge(), world, hypothesis="H0.synthetic", split="train", **lab)
+    assert r.n_bets > 500 and r.placebo_bets == r.n_bets
+    assert not r.placebo_informative
+    assert r.placebo_problem is None
+    assert "not informative" in "\n".join(r.lines())
+    assert lab["registry"].trials()[0]["headline"]["placebo_informative"] is False

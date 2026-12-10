@@ -129,7 +129,7 @@ class View:
         self._t = t
         self._costs = costs
         self._bettable = bettable
-        self.signal_reads = 0
+        self.__signals_returned = 0
 
     @property
     def t(self) -> datetime:
@@ -138,6 +138,12 @@ class View:
     @property
     def costs(self) -> Costs:
         return self._costs
+
+    @property
+    def signal_reads(self) -> int:
+        """How many Signal records this view has handed out (not calls: asking for a signal that isn't there
+        counts nothing). Read-only."""
+        return self.__signals_returned
 
     def _until(self, until: datetime | None) -> datetime:
         if until is None:
@@ -166,8 +172,9 @@ class View:
         return qs[-1] if qs else None
 
     def signals(self, market_id: str, name: str, until: datetime | None = None) -> tuple[Signal, ...]:
-        self.signal_reads += 1
-        return _cut(self._data.signal_index, (market_id, name), self._until(until))
+        out = _cut(self._data.signal_index, (market_id, name), self._until(until))
+        self.__signals_returned += len(out)
+        return out
 
     def resolved(self, until: datetime | None = None) -> tuple[Outcome, ...]:
         """Every outcome known by t (resolved_at <= t), oldest first: the history a strategy may fit on."""
