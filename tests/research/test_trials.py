@@ -1,9 +1,11 @@
 import itertools
 import json
 import math
+from pathlib import Path
 
 import pytest
 
+from pmscan.research import holdout, trials
 from pmscan.research.trials import (
     RegistryError,
     TrialRegistry,
@@ -158,3 +160,30 @@ def test_bh_does_not_depend_on_input_order():
 def test_bh_passes_at_equality():
     assert benjamini_hochberg([0.05], 0.05) == [True]
     assert benjamini_hochberg([0.0501], 0.05) == [False]
+
+
+def test_bad_hypothesis_ids_are_refused(tmp_path):
+    reg = TrialRegistry(tmp_path / "trials.jsonl")
+    for bad in ("H4-a", "h4.a", " H4.a", "", "\u041d4.a", "H4.a\n", "H4 .a", "H4.A"):  # \u041d is Cyrillic
+        with pytest.raises(ValueError, match="hypothesis ids"):
+            family_of(bad)
+        with pytest.raises(ValueError, match="hypothesis ids"):
+            add(reg, hypothesis=bad)
+    assert reg.trials() == []
+    assert [family_of(h) for h in ("H4", "H4.longshot", "H4.longshot.v2", "H12.a_b-c")] == ["H4", "H4", "H4", "H12"]
+
+
+def test_default_paths_do_not_depend_on_cwd(tmp_path, monkeypatch):
+    repo = Path(__file__).resolve().parents[2]
+    monkeypatch.chdir(tmp_path)
+    assert Path.cwd() != repo
+    expected = {
+        trials.DEFAULT_PATH: repo / "data" / "research" / "trials.jsonl",
+        TrialRegistry().path: repo / "data" / "research" / "trials.jsonl",  # building one touches no file
+        holdout.DEFAULT_SPLIT: repo / "data" / "research" / "split.json",
+        holdout.DEFAULT_UNLOCK: repo / "data" / "research" / "UNLOCK_HOLDOUT",
+        holdout.DEFAULT_ACCESS_LOG: repo / "data" / "research" / "holdout_access.jsonl",
+    }
+    for got, want in expected.items():
+        assert got.is_absolute() and got == want
+    assert list(tmp_path.iterdir()) == []  # nothing was written here

@@ -23,13 +23,14 @@ import statistics
 from collections import defaultdict
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
+from pathlib import Path
 
 from scipy.stats import t as student_t
 
-from pmscan.research.holdout import SealedSplit
+from pmscan.research.holdout import DEFAULT_SPLIT, SealedSplit
 from pmscan.research.passes import Fill, Pass, pickled, run_passes
 from pmscan.research.strategy import Costs, Dataset, Strategy
-from pmscan.research.trials import DONE, Bar, TrialRegistry, significance_bar
+from pmscan.research.trials import ALPHA, DEFAULT_PATH, DONE, Bar, TrialRegistry, family_of, significance_bar
 from pmscan.weather.diagnostics import CURVE_COSTS, break_even
 from pmscan.weather.rule import cost_per_share, settle
 from pmscan.weather.summary import block_bootstrap_range, bootstrap_range, week_of
@@ -171,8 +172,15 @@ class Report:
     break_even: float | None
     n_trials: int
     isolated: bool  # each pass ran in a fresh interpreter
+    log_path: str
+    split_path: str
     headline: dict = field(repr=False)  # what the trial log holds for this run
     bets: list[dict] = field(repr=False)
+
+    @property
+    def default_paths(self) -> bool:
+        return (Path(self.log_path) == DEFAULT_PATH.resolve()
+                and Path(self.split_path).resolve() == DEFAULT_SPLIT.resolve())
 
     @property
     def passes_bar(self) -> bool:
@@ -223,32 +231,41 @@ class Report:
             f"| placebo (signals shuffled within date) | {placebo} |",
             f"| break-even added cost (same picks) | {be} |",
             f"| isolation | {isolation} |",
+            *([] if self.default_paths else
+              [f"| paths | trial log {self.log_path}, split {self.split_path}: not the repo's data/research, so "
+               "this trial isn't in its count |"]),
             "",
             "A placebo that makes money means the harness or the data is manufacturing profit. A result that "
             "doesn't pass the bar is what luck across this many trials would produce.",
         ]
 
 
-def run(strategy: Strategy, data: Dataset, *, hypothesis: str, split: str, sealed: SealedSplit,
-        registry: TrialRegistry, costs: Costs = Costs(), max_quote_age: timedelta = MAX_QUOTE_AGE,
-        alpha: float = 0.05, isolate: bool = True) -> Report:
+def run(strategy: Strategy, data: Dataset, *, hypothesis: str, split: str, sealed: SealedSplit | None = None,
+        registry: TrialRegistry | None = None, costs: Costs = Costs(), max_quote_age: timedelta = MAX_QUOTE_AGE,
+        isolate: bool = True) -> Report:
     """Run one trial. `split` is "train" or "validation"; a validation run also sees the train dates as history
     but only bets on validation dates. An order whose latest quote is older than `max_quote_age` isn't filled; it's
     counted as stale.
 
     Each pass runs in a fresh interpreter by default, so the strategy must be picklable (defined at module level).
     `isolate=False` runs both passes in this process instead, for code that has to be watched through a closure;
-    the report and the trial log then say isolated: false."""
+    the report and the trial log then say isolated: false.
+
+    `sealed` and `registry` default to the repo's data/research files, wherever Python was started. Passing others
+    is for tests; the report and the trial line then show the paths. The bar is always set at ALPHA."""
+    family_of(hypothesis)  # a misspelt id would start a family of its own
     if not isinstance(max_quote_age, timedelta) or max_quote_age < timedelta(0):
         raise ValueError(f"max_quote_age must be a timedelta of zero or more, got {max_quote_age!r}")
+    if split not in ("train", "validation"):
+        raise ValueError(f"split must be 'train' or 'validation', got {split!r}; the holdout isn't searched on")
+    sealed = sealed if sealed is not None else SealedSplit()
+    registry = registry if registry is not None else TrialRegistry()
     if split == "train":
         visible_days = sealed.train_days(data.days)
         bet_days = set(visible_days)
-    elif split == "validation":
+    else:
         bet_days = set(sealed.validation_days(data.days))
         visible_days = sealed.train_days(data.days) + sorted(bet_days)
-    else:
-        raise ValueError(f"split must be 'train' or 'validation', got {split!r}; the holdout isn't searched on")
     visible = data.restrict(visible_days)
     bettable = frozenset(m.market_id for m in visible.markets if m.day in bet_days)
     name = getattr(strategy, "name", None) or getattr(strategy, "__name__", None) or type(strategy).__name__
@@ -259,10 +276,11 @@ def run(strategy: Strategy, data: Dataset, *, hypothesis: str, split: str, seale
     trial = registry._start(
         hypothesis=hypothesis, strategy=name, params=dict(getattr(strategy, "params", {}) or {}), split=split,
         fingerprint=fingerprint(visible), costs={"added": costs.added, "fee_rate": costs.fee_rate},
-        max_quote_age=max_quote_age.total_seconds(), isolated=isolate,
+        max_quote_age=max_quote_age.total_seconds(), isolated=isolate, alpha=ALPHA,
+        split_path=str(sealed.split_path.resolve()),
     )
     try:
-        report = _evaluate(strategy, blob, visible, bettable, costs, max_quote_age, trial, registry, name, alpha)
+        report = _evaluate(strategy, blob, visible, bettable, costs, max_quote_age, trial, registry, name)
     except BaseException as e:
         registry._finish(trial["trial_id"], status=f"raised: {type(e).__name__}")
         raise
@@ -271,7 +289,7 @@ def run(strategy: Strategy, data: Dataset, *, hypothesis: str, split: str, seale
 
 
 def _evaluate(strategy: Strategy, blob: bytes | None, visible: Dataset, bettable: frozenset[str], costs: Costs,
-              max_quote_age: timedelta, trial: dict, registry: TrialRegistry, name: str, alpha: float) -> Report:
+              max_quote_age: timedelta, trial: dict, registry: TrialRegistry, name: str) -> Report:
     real, placebo = run_passes(strategy, blob, [visible, shuffle_signals(visible)], bettable, costs, max_quote_age)
     fills, reads = real.fills, real.reads
     bets = _settle(fills, visible, costs)
@@ -285,7 +303,7 @@ def _evaluate(strategy: Strategy, blob: bytes | None, visible: Dataset, bettable
     p = one_sided_p(bets) if n_weeks >= MIN_WEEKS else math.nan
     curve = cost_curve(fills, visible, costs.fee_rate)
     n_trials = registry.count(trial["hypothesis"])  # this trial included
-    bar = significance_bar(n_trials, alpha)
+    bar = significance_bar(n_trials, ALPHA)
     headline = {
         "profit": sum(b["profit"] for b in bets),
         "profit_per_bet": per_bet,
@@ -308,7 +326,8 @@ def _evaluate(strategy: Strategy, blob: bytes | None, visible: Dataset, bettable
         n_bets=len(bets), staked=sum(b["size"] for b in bets), profit=headline["profit"], profit_per_bet=per_bet,
         range_dates=r_dates, range_weeks=r_weeks, n_weeks=n_weeks, p_value=p, bar=bar, placebo_bets=len(placebo_bets),
         placebo_profit_per_bet=headline["placebo_profit_per_bet"], placebo_informative=reads > 0,
-        placebo_problem=headline["placebo_problem"], isolated=blob is not None,
+        placebo_problem=headline["placebo_problem"], isolated=blob is not None, log_path=trial["log_path"],
+        split_path=trial["split_path"],
         unsettled=headline["unsettled"], stale=real.stale, max_quote_age=max_quote_age,
         quote_age_min=(headline["quote_age_median_min"], headline["quote_age_max_min"]), curve=curve, break_even=headline["break_even"], n_trials=n_trials,
         headline=headline, bets=bets,

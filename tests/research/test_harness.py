@@ -420,3 +420,12 @@ def test_null_rejection_rate_is_near_nominal():
         bets = [bet(day, 1.0 if rng.random() < 0.5 else -1.0) for day in days for _ in range(10)]
         rejections += one_sided_p(bets) <= 0.05
     assert 0.02 <= rejections / 1000 <= 0.08
+
+
+def test_alpha_is_recorded(lab, edge_world):
+    with pytest.raises(TypeError):
+        run(SignalEdge(), edge_world, hypothesis="H0.synthetic", split="train", alpha=0.99, **lab)
+    r = run(SignalEdge(), edge_world, hypothesis="H0.synthetic", split="train", **lab)
+    [t] = lab["registry"].trials()
+    assert t["alpha"] == 0.05 and r.bar.alpha == 0.05
+    assert r.bar.p_max == pytest.approx(0.05) and t["headline"]["bar_p_max"] == pytest.approx(0.05)

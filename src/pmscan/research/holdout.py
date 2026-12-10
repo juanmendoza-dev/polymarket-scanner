@@ -14,9 +14,11 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Iterable
 
-DEFAULT_SPLIT = Path("data/research/split.json")
-DEFAULT_UNLOCK = Path("data/research/UNLOCK_HOLDOUT")  # created by the user by hand, never by code
-DEFAULT_ACCESS_LOG = Path("data/research/holdout_access.jsonl")
+from pmscan.research.trials import RESEARCH_DIR
+
+DEFAULT_SPLIT = RESEARCH_DIR / "split.json"
+DEFAULT_UNLOCK = RESEARCH_DIR / "UNLOCK_HOLDOUT"  # created by the user by hand, never by code
+DEFAULT_ACCESS_LOG = RESEARCH_DIR / "holdout_access.jsonl"
 WEEK_EPOCH = date(2024, 1, 1)  # a Monday; "every Nth week" counts whole weeks from here
 REUSED = "holdout already used once"
 
@@ -82,6 +84,7 @@ class SealedSplit:
     def __init__(self, split_path: Path = DEFAULT_SPLIT, unlock_path: Path = DEFAULT_UNLOCK,
                  access_log: Path = DEFAULT_ACCESS_LOG):
         split_path = Path(split_path)
+        self.split_path = split_path
         if not split_path.exists():
             raise HoldoutError(f"no split fixed at {split_path}; call fix_split first")
         self._spec = _from_json(json.loads(split_path.read_text(encoding="utf-8")))

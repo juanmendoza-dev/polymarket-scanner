@@ -12,6 +12,7 @@ last line's hash) somewhere else is what covers that.
 
 import hashlib
 import json
+import re
 import subprocess
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -19,7 +20,12 @@ from pathlib import Path
 
 from scipy.stats import norm
 
-DEFAULT_PATH = Path("data/research/trials.jsonl")
+# The repo's data/research, wherever Python was started from: a notebook in another folder still adds to the same
+# log, the same split and the same count.
+RESEARCH_DIR = Path(__file__).resolve().parents[3] / "data" / "research"
+DEFAULT_PATH = RESEARCH_DIR / "trials.jsonl"
+ALPHA = 0.05  # the family-wise error rate every bar is set at; fixed, so it can't be loosened per run
+HYPOTHESIS_ID = re.compile(r"H[0-9]+(\.[a-z0-9_-]+)*")  # H4, H4.longshot, H4.longshot.v2
 SPLITS = ("train", "validation")  # never "holdout": the holdout isn't searched on
 DONE = "done"
 STARTED = "started"  # a start line with no finish line: the run was killed, or is still going
@@ -30,7 +36,11 @@ class RegistryError(Exception):
 
 
 def family_of(hypothesis: str) -> str:
-    """Hypothesis family: the id up to the first dot ("H4.longshot" -> "H4"). Trials count per family."""
+    """Hypothesis family: the id up to the first dot ("H4.longshot" -> "H4"). Trials count per family, so ids have
+    one spelling: "H", digits, then dot-separated parts in lowercase ASCII letters, digits, "_" or "-"."""
+    if type(hypothesis) is not str or not HYPOTHESIS_ID.fullmatch(hypothesis):
+        raise ValueError(f"hypothesis ids look like H4 or H4.longshot (H, digits, then lowercase dot-separated "
+                         f"parts), got {hypothesis!r}")
     return hypothesis.split(".")[0]
 
 
@@ -85,6 +95,7 @@ class TrialRegistry:
 
     def _new_trial(self, record: str, hypothesis: str, strategy: str, params: dict, split: str, fingerprint: str,
                    costs: dict, extra: dict) -> dict:
+        family = family_of(hypothesis)
         if split not in SPLITS:
             raise RegistryError(f"split must be one of {SPLITS}, got {split!r}")
         commit, dirty = git_state(Path(__file__).resolve().parent)  # the repo of the code that ran
@@ -93,7 +104,7 @@ class TrialRegistry:
             "record": record,
             "trial_id": f"T{len(_merge(lines)) + 1:05d}",
             "hypothesis": hypothesis,
-            "family": family_of(hypothesis),
+            "family": family,
             "ts": _now(),
             "git_commit": commit,
             "git_dirty": dirty,
@@ -102,6 +113,7 @@ class TrialRegistry:
             "split": split,
             "fingerprint": fingerprint,
             "costs": costs,
+            "log_path": str(self.path.resolve()),
         } | extra
         return self._write(lines, rec)
 
@@ -175,7 +187,7 @@ class Bar:
     z_min: float  # the same bar as a z-score
 
 
-def significance_bar(n_trials: int, alpha: float = 0.05) -> Bar:
+def significance_bar(n_trials: int, alpha: float = ALPHA) -> Bar:
     """Bonferroni bar for the best of `n_trials` tries: each trial is judged at alpha / n_trials (one-sided).
 
     Assumes nothing about how the trials relate, so it holds even when they're variants of one idea. The price is
