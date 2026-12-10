@@ -1,11 +1,12 @@
 import math
+import random
 from collections import Counter
 from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 
 import pytest
 
-from pmscan.research.harness import run, shuffle_signals
+from pmscan.research.harness import one_sided_p, run, shuffle_signals
 from pmscan.research.holdout import SealedSplit, SplitSpec, fix_split
 from pmscan.research.strategy import Costs, Dataset, LookaheadError, Market, Order, OrderError, Outcome, Quote
 from pmscan.research.synthetic import SignalEdge, buy_every_yes, make_world
@@ -368,3 +369,54 @@ def test_bad_sizes_are_refused(lab, edge_world):
         with pytest.raises(OrderError, match="size"):
             run(SizedOrders(size), edge_world, hypothesis="H0.synthetic", split="train", **lab)
     assert len(lab["registry"].trials()) == 5
+
+
+# ---- the p-value ----
+
+def test_too_few_weeks_gives_no_p(lab):
+    world = make_world(days=40, markets_per_day=30, edge_sd=0.10, seed=1)  # Apr 1 to May 10: 6 ISO weeks
+    r = run(SignalEdge(), world, hypothesis="H0.synthetic", split="train", **lab)
+    assert r.n_bets > 200 and r.profit_per_bet > 0 and r.range_weeks[0] > 0  # a real edge, but too little time
+    assert r.n_weeks == 6
+    assert math.isnan(r.p_value)
+    assert not r.passes_bar
+    assert "too few weeks to judge" in "\n".join(r.lines())
+
+
+def bet(day: date, profit: float) -> dict:
+    return {"target": day, "profit": profit}
+
+
+def test_one_sided_p_hand_value():
+    bets = [
+        bet(date(2026, 4, 6), 1.0), bet(date(2026, 4, 7), -0.5),  # ISO week 15: T = 0.5, n = 2
+        bet(date(2026, 4, 15), 2.0),  # week 16: T = 2.0, n = 1
+        bet(date(2026, 4, 20), -1.0), bet(date(2026, 4, 22), 0.5), bet(date(2026, 4, 24), 1.5),  # week 17: 1.0, 3
+    ]
+    # N = 6, G = 3, mean = 3.5 / 6 = 7/12. Residuals T - mean·n: -2/3, 17/12, -3/4; squares sum to 217/72.
+    # se = sqrt(3/2 · 217/72) / 6 = 0.3543709, t = mean / se = 1.6461098.
+    # With 2 df the t tail has a closed form: P(T > t) = (1 - t / sqrt(t² + 2)) / 2.
+    t = (7 / 12) / (math.sqrt(1.5 * 217 / 72) / 6)
+    assert t == pytest.approx(1.6461098, abs=1e-7)
+    expected = (1 - t / math.sqrt(t * t + 2)) / 2
+    assert expected == pytest.approx(0.1207433, abs=1e-7)
+    assert one_sided_p(bets) == pytest.approx(expected, rel=1e-9)
+    # every bet on a date of its own, so clustering by date or by bet would give a different answer
+    assert len({b["target"] for b in bets}) == len(bets)
+    # no spread between weeks, one week, or no bets: no p-value
+    same = [bet(date(2026, 4, 6) + timedelta(weeks=w), 1.0) for w in range(4)]
+    assert math.isnan(one_sided_p(same))
+    assert math.isnan(one_sided_p(bets[:2]))
+    assert math.isnan(one_sided_p([]))
+
+
+def test_null_rejection_rate_is_near_nominal():
+    """Fair coins at 0.5 with no cost: every bet wins or loses its stake with even odds, so profit per bet is
+    truly zero, and a p-value that is honest at 8 weeks rejects at p <= 0.05 about 5% of the time."""
+    days = [date(2026, 4, 6) + timedelta(days=d) for d in range(8 * 7)]  # a Monday: exactly 8 ISO weeks
+    rejections = 0
+    for seed in range(1000):
+        rng = random.Random(seed)
+        bets = [bet(day, 1.0 if rng.random() < 0.5 else -1.0) for day in days for _ in range(10)]
+        rejections += one_sided_p(bets) <= 0.05
+    assert 0.02 <= rejections / 1000 <= 0.08

@@ -8,8 +8,9 @@ What `run` does, in order:
    quote at or before t, plus the added cost and taker fee. An order whose latest quote is older than
    `max_quote_age` isn't filled and is counted as stale.
 3. Only after every decision is made, settles the fills against the outcomes.
-4. Reports profit per bet, a date-clustered and a week-block bootstrap range (the weather package's), a placebo
-   with the signals shuffled within each date, a break-even added cost curve, and the trial count.
+4. Reports profit per bet, a date-clustered and a week-block bootstrap range (the weather package's), a one-sided
+   p-value from a t on ISO-week totals (none below MIN_WEEKS weeks), a placebo with the signals shuffled within each
+   date, a break-even added cost curve, and the trial count.
 5. Logs the trial: a start line before the strategy sees any data, and a finish line with the result, or with the
    exception that ended the run. There is no way to run without logging, and a run that fails still counts.
 """
@@ -23,7 +24,7 @@ from collections import defaultdict
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 
-from scipy.stats import norm
+from scipy.stats import t as student_t
 
 from pmscan.research.holdout import SealedSplit
 from pmscan.research.passes import Fill, Pass, pickled, run_passes
@@ -31,10 +32,11 @@ from pmscan.research.strategy import Costs, Dataset, Strategy
 from pmscan.research.trials import DONE, Bar, TrialRegistry, significance_bar
 from pmscan.weather.diagnostics import CURVE_COSTS, break_even
 from pmscan.weather.rule import cost_per_share, settle
-from pmscan.weather.summary import block_bootstrap_range, bootstrap_range
+from pmscan.weather.summary import block_bootstrap_range, bootstrap_range, week_of
 
 PLACEBO_SEED = 0
 MAX_QUOTE_AGE = timedelta(minutes=90)  # an order whose latest quote is older than this isn't filled
+MIN_WEEKS = 8  # with bets in fewer ISO weeks than this there is no p-value, and the run can't pass the bar
 
 
 def fingerprint(data: Dataset) -> str:
@@ -114,12 +116,32 @@ def cost_curve(fills: list[Fill], data: Dataset, fee_rate: float) -> list[dict]:
     return [{"added": c, "profit_per_bet": _per_bet(_settle(fills, data, Costs(c, fee_rate)))} for c in CURVE_COSTS]
 
 
-def one_sided_p(mean: float | None, lo: float, hi: float) -> float:
-    """p-value for "profit per bet > 0" from a 95% bootstrap range, by a normal approximation:
-    se = (hi - lo) / (2 · 1.96). Rough, but it lets the trial count set the bar."""
-    if mean is None or not (hi > lo):
+def weeks(bets: list[dict]) -> int:
+    """How many ISO weeks the bets' target dates fall in."""
+    return len({week_of(b["target"]) for b in bets})
+
+
+def one_sided_p(bets: list[dict]) -> float:
+    """p-value for "profit per bet > 0": a cluster-robust t on ISO-week totals, with G − 1 degrees of freedom.
+
+    With T_g the profit and n_g the bets in week g, N the bets and G the weeks: mean = ΣT_g / N, and
+    se = sqrt(G / (G − 1) · Σ(T_g − mean · n_g)²) / N. Bets in one week share weather and news, so the week is the
+    unit of evidence, not the bet. NaN with fewer than two weeks or no spread between weeks. `run` gives no
+    p-value at all below MIN_WEEKS weeks; this function doesn't check that."""
+    by_week: dict = defaultdict(lambda: [0.0, 0])
+    for b in bets:
+        cell = by_week[week_of(b["target"])]
+        cell[0] += b["profit"]
+        cell[1] += 1
+    g = len(by_week)
+    if g < 2:
         return math.nan
-    return float(norm.sf(mean / ((hi - lo) / (2 * 1.959964))))
+    n = sum(c for _, c in by_week.values())
+    mean = sum(t for t, _ in by_week.values()) / n
+    se = math.sqrt(g / (g - 1) * sum((t - mean * c) ** 2 for t, c in by_week.values())) / n
+    if not se > 0:
+        return math.nan
+    return float(student_t.sf(mean / se, g - 1))
 
 
 @dataclass(frozen=True)
@@ -134,6 +156,7 @@ class Report:
     profit_per_bet: float | None
     range_dates: tuple[float, float]
     range_weeks: tuple[float, float]
+    n_weeks: int  # ISO weeks with bets; below MIN_WEEKS there's no p-value
     p_value: float
     bar: Bar
     placebo_bets: int
@@ -161,6 +184,11 @@ class Report:
                 return "n/a"
             return f"-${-x:,.3f}" if x < 0 else f"${x:,.3f}"
 
+        if self.n_weeks < MIN_WEEKS:
+            p_text = f"n/a: too few weeks to judge ({self.n_weeks} of the {MIN_WEEKS} needed)"
+        else:
+            p_text = f"{self.p_value:.4g}"
+
         def age(x):
             return "n/a" if x is None else f"{x:,.0f} min"
 
@@ -170,7 +198,7 @@ class Report:
         elif first is not None and first <= 0:
             be = "none: zero or negative even with no added cost"
         else:
-            be = f"none: still positive at {self.curve[-1]['added'] * 100:.0f}c" if last else "n/a (no bets)"
+            be = f"none: still positive at {self.curve[-1]['added'] * 100:.0f}c" if last is not None else "n/a (no bets)"
         placebo = (f"{self.placebo_bets} bets, {usd(self.placebo_profit_per_bet)} per bet" if self.placebo_informative
                    else "not informative: the strategy read no signals, so the placebo is the same run")
         if self.placebo_problem:
@@ -189,7 +217,7 @@ class Report:
             f"| profit per bet | {usd(self.profit_per_bet)} |",
             f"| 95% range, whole dates resampled | {usd(self.range_dates[0])} to {usd(self.range_dates[1])} |",
             f"| 95% range, whole weeks resampled | {usd(self.range_weeks[0])} to {usd(self.range_weeks[1])} |",
-            f"| one-sided p (week blocks, normal approx.) | {self.p_value:.4g} |",
+            f"| one-sided p (t on ISO-week totals, {self.n_weeks} weeks) | {p_text} |",
             f"| bar after {self.n_trials} trials in this family | p <= {self.bar.p_max:.4g} "
             f"({'passes' if self.passes_bar else 'does not pass'}) |",
             f"| placebo (signals shuffled within date) | {placebo} |",
@@ -253,7 +281,8 @@ def _evaluate(strategy: Strategy, blob: bytes | None, visible: Dataset, bettable
     per_bet = _per_bet(bets)
     r_dates = bootstrap_range(bets)
     r_weeks = block_bootstrap_range(bets)
-    p = one_sided_p(per_bet, *r_weeks)
+    n_weeks = weeks(bets)
+    p = one_sided_p(bets) if n_weeks >= MIN_WEEKS else math.nan
     curve = cost_curve(fills, visible, costs.fee_rate)
     n_trials = registry.count(trial["hypothesis"])  # this trial included
     bar = significance_bar(n_trials, alpha)
@@ -262,6 +291,7 @@ def _evaluate(strategy: Strategy, blob: bytes | None, visible: Dataset, bettable
         "profit_per_bet": per_bet,
         "range_dates": list(r_dates),
         "range_weeks": list(r_weeks),
+        "n_weeks": n_weeks,
         "p_value": p,
         "bar_p_max": bar.p_max,
         "placebo_profit_per_bet": _per_bet(placebo_bets),
@@ -276,7 +306,7 @@ def _evaluate(strategy: Strategy, blob: bytes | None, visible: Dataset, bettable
     return Report(
         trial_id=trial["trial_id"], hypothesis=trial["hypothesis"], strategy=name, split=trial["split"],
         n_bets=len(bets), staked=sum(b["size"] for b in bets), profit=headline["profit"], profit_per_bet=per_bet,
-        range_dates=r_dates, range_weeks=r_weeks, p_value=p, bar=bar, placebo_bets=len(placebo_bets),
+        range_dates=r_dates, range_weeks=r_weeks, n_weeks=n_weeks, p_value=p, bar=bar, placebo_bets=len(placebo_bets),
         placebo_profit_per_bet=headline["placebo_profit_per_bet"], placebo_informative=reads > 0,
         placebo_problem=headline["placebo_problem"], isolated=blob is not None,
         unsettled=headline["unsettled"], stale=real.stale, max_quote_age=max_quote_age,
