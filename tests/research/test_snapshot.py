@@ -119,3 +119,11 @@ def test_signal_counter_cannot_be_faked():
     with pytest.raises(AttributeError):
         View(world(), T, Costs(), frozenset()).signal_reads = 1
     assert v.signal_reads == 2
+
+
+def test_quotes_outside_0_1_are_refused():
+    a = Market("a", date(2026, 6, 2), T)
+    for mid in (0.0, 1.0, -0.1, 1.2, float("nan")):
+        with pytest.raises(ValueError, match="between 0 and 1"):
+            Dataset([a], [Quote(T, "a", mid)], [], [])
+    assert Dataset([a], [Quote(T, "a", 0.001), Quote(T + TICK, "a", 0.999)], [], []).quotes

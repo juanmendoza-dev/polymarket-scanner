@@ -52,6 +52,10 @@ def fill(order: Order, view: View, open_ids: set[str], max_quote_age: timedelta)
     if age > max_quote_age:
         return None
     mid = q.mid if side == "yes" else 1 - q.mid
+    cost = view.costs.per_share(mid)
+    if not cost < 1:
+        raise OrderError(f"{side} on {market_id} at mid {mid:.4f} costs {cost:.4f} a share with the added cost and "
+                         "fee: a share that pays $1 can't make money at $1 or more")
     return Fill(market_id, side, float(size), view.t, mid, age.total_seconds() / 60)
 
 

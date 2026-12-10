@@ -83,12 +83,18 @@ def _index(rows, key) -> dict:
 
 
 class Dataset:
-    """Markets, their quotes and signals, and outcomes. Never handed to a strategy; the harness builds Views."""
+    """Markets, their quotes and signals, and outcomes. Never handed to a strategy; the harness builds Views.
+
+    Refuses rows that would make numbers silently wrong: a quote at or outside 0 and 1 (a Yes mid of 0 or 1 has no
+    price to pay for one side)."""
 
     def __init__(self, markets: Iterable[Market], quotes: Iterable[Quote], signals: Iterable[Signal],
                  outcomes: Iterable[Outcome]):
         self.markets = tuple(sorted(markets, key=lambda m: (m.decide_at, m.market_id)))
         self.quotes = tuple(quotes)
+        for q in self.quotes:
+            if not 0 < q.mid < 1:
+                raise ValueError(f"quote for {q.market_id} at {q.ts} has mid {q.mid!r}; it must be between 0 and 1")
         self.signals = tuple(signals)
         self.outcomes = tuple(outcomes)
         self.by_id = {m.market_id: m for m in self.markets}

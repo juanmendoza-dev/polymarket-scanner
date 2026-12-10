@@ -446,3 +446,14 @@ def test_noop_shuffle_is_not_informative(lab, edge_world):
     assert r.placebo_problem is None
     assert "not informative" in "\n".join(r.lines())
     assert lab["registry"].trials()[0]["headline"]["placebo_informative"] is False
+
+
+def test_fill_costing_a_dollar_or_more_is_refused(lab):
+    # Yes at mid 0.98 + 2c = $1.00 exactly (the fee is 0 at p = 1); at 0.99 it's $1.01 + fee
+    for mid in (0.98, 0.99):
+        with pytest.raises(OrderError, match=r"\$1 or more"):
+            run(buy_every_yes, one_market(DECIDE - timedelta(hours=1), mid), hypothesis="H0.synthetic",
+                split="train", costs=Costs(added=0.02), **lab)
+    r = run(buy_every_yes, one_market(DECIDE - timedelta(hours=1), 0.97), hypothesis="H0.synthetic", split="train",
+            costs=Costs(added=0.02), **lab)
+    assert r.n_bets == 1 and r.bets[0]["cost"] == pytest.approx(0.99 + 0.01 * 0.99 * 0.01)
