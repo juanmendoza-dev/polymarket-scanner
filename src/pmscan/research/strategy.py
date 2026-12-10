@@ -7,6 +7,7 @@ at t, the same convention as the weather rule's price at entry.
 """
 
 from bisect import bisect_right
+from collections import Counter
 from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Iterable, Protocol
@@ -73,6 +74,11 @@ class Costs:
         return cost_per_share(mid, self.added, self.fee_rate)
 
 
+def _aware(ts, what: str) -> None:
+    if not isinstance(ts, datetime) or ts.utcoffset() is None:
+        raise ValueError(f"{what} must be a datetime with a time zone (UTC), got {ts!r}")
+
+
 def _index(rows, key) -> dict:
     out: dict = {}
     for r in sorted(rows, key=lambda r: (key(r), r.ts)):
@@ -86,21 +92,37 @@ class Dataset:
     """Markets, their quotes and signals, and outcomes. Never handed to a strategy; the harness builds Views.
 
     Refuses rows that would make numbers silently wrong: a quote at or outside 0 and 1 (a Yes mid of 0 or 1 has no
-    price to pay for one side)."""
+    price to pay for one side), a datetime without a time zone (naive local times from different places compare
+    wrong without any error), a market id used twice, more than one outcome for a market, and quotes, signals or
+    outcomes for a market that isn't in the data."""
 
     def __init__(self, markets: Iterable[Market], quotes: Iterable[Quote], signals: Iterable[Signal],
                  outcomes: Iterable[Outcome]):
+        markets = list(markets)
+        for m in markets:
+            _aware(m.decide_at, f"decide_at of {m.market_id}")
         self.markets = tuple(sorted(markets, key=lambda m: (m.decide_at, m.market_id)))
+        self.by_id = {m.market_id: m for m in self.markets}
+        if len(self.by_id) != len(self.markets):
+            dupes = sorted(k for k, n in Counter(m.market_id for m in markets).items() if n > 1)
+            raise ValueError(f"market ids must be unique; repeated: {dupes[:5]}")
         self.quotes = tuple(quotes)
+        self.signals = tuple(signals)
+        self.outcomes = tuple(outcomes)
+        for kind, rows, ts in (("quote", self.quotes, "ts"), ("signal", self.signals, "ts"),
+                               ("outcome", self.outcomes, "resolved_at")):
+            for r in rows:
+                if r.market_id not in self.by_id:
+                    raise ValueError(f"{kind} for {r.market_id!r}, which isn't one of the markets")
+                _aware(getattr(r, ts), f"{kind} time for {r.market_id}")
         for q in self.quotes:
             if not 0 < q.mid < 1:
                 raise ValueError(f"quote for {q.market_id} at {q.ts} has mid {q.mid!r}; it must be between 0 and 1")
-        self.signals = tuple(signals)
-        self.outcomes = tuple(outcomes)
-        self.by_id = {m.market_id: m for m in self.markets}
         self.quote_index = _index(self.quotes, lambda q: q.market_id)
         self.signal_index = _index(self.signals, lambda s: (s.market_id, s.name))
         self.outcome_by_id = {o.market_id: o for o in self.outcomes}
+        if len(self.outcome_by_id) != len(self.outcomes):
+            raise ValueError("a market can have only one outcome; settlement and resolved() would disagree")
         self.resolved_order = sorted(self.outcomes, key=lambda o: o.resolved_at)
         self.resolved_ts = [o.resolved_at for o in self.resolved_order]
 

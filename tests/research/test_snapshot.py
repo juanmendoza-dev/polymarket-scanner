@@ -134,3 +134,30 @@ def test_asking_up_to_exactly_t_is_fine():
     assert [q.mid for q in v.quotes("a", until=T)] == [0.40, 0.41]
     assert [s.value for s in v.signals("a", "forecast", until=T)] == [0.6, 0.61]
     assert [o.market_id for o in v.resolved(until=T)] == ["b"]
+
+
+def test_dataset_refuses_naive_datetimes():
+    naive = datetime(2026, 6, 1, 18)
+    a = Market("a", date(2026, 6, 2), T)
+    cases = [
+        ([Market("a", date(2026, 6, 2), naive)], [], [], []),
+        ([a], [Quote(naive, "a", 0.4)], [], []),
+        ([a], [], [Signal(naive, "a", "forecast", 0.6)], []),
+        ([a], [], [], [Outcome("a", naive, True)]),
+    ]
+    for markets, quotes, signals, outcomes in cases:
+        with pytest.raises(ValueError, match="time zone"):
+            Dataset(markets, quotes, signals, outcomes)
+    other_zone = timezone(timedelta(hours=-5))
+    assert Dataset([Market("a", date(2026, 6, 2), T.astimezone(other_zone))], [], [], []).markets
+
+
+def test_dataset_refuses_duplicates():
+    a, b = Market("a", date(2026, 6, 2), T), Market("b", date(2026, 6, 1), T)
+    with pytest.raises(ValueError, match="unique"):
+        Dataset([a, b, Market("a", date(2026, 6, 3), T)], [], [], [])
+    with pytest.raises(ValueError, match="only one outcome"):
+        Dataset([a], [], [], [Outcome("a", T, True), Outcome("a", T + TICK, False)])
+    for rows in ([Quote(T, "zzz", 0.4)], [], []), ([], [Signal(T, "zzz", "f", 1.0)], []), ([], [], [Outcome("zzz", T, True)]):
+        with pytest.raises(ValueError, match="isn't one of the markets"):
+            Dataset([a, b], *rows)
