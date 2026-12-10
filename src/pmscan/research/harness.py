@@ -72,7 +72,12 @@ def shuffle_signals(data: Dataset, seed: int = PLACEBO_SEED) -> Dataset:
 
 @dataclass(frozen=True)
 class Fill:
-    order: Order
+    """A committed order, copied into plain values when it was made. Settlement reads only this, never the
+    strategy's Order object, which the strategy still holds and could change."""
+
+    market_id: str
+    side: str
+    size: float  # dollars staked
     t: datetime  # the decision time
     mid: float  # mid of the side bought
     quote_age_min: float
@@ -80,20 +85,23 @@ class Fill:
 
 def _fill(order: Order, view: View, open_ids: set[str], max_quote_age: timedelta) -> Fill | None:
     """The fill for one order, or None if its latest quote is older than max_quote_age (stale: not filled)."""
-    if order.market_id not in open_ids:
-        raise OrderError(f"{order.market_id} isn't open for betting at {view.t} in this split")
-    if order.side not in SIDES:
-        raise OrderError(f"side must be one of {SIDES}, got {order.side!r}")
-    if not order.size > 0:
-        raise OrderError(f"size must be positive, got {order.size}")
-    q = view.quote(order.market_id)
+    if type(order) is not Order:
+        raise OrderError(f"a strategy must return Order objects, got {type(order).__name__}")
+    market_id, side, size = order.market_id, order.side, order.size  # read once, here
+    if type(market_id) is not str or market_id not in open_ids:
+        raise OrderError(f"{market_id!r} isn't open for betting at {view.t} in this split")
+    if type(side) is not str or side not in SIDES:
+        raise OrderError(f"side must be one of {SIDES}, got {side!r}")
+    if isinstance(size, bool) or not isinstance(size, (int, float)) or not (math.isfinite(size) and size > 0):
+        raise OrderError(f"size must be a finite number of dollars above 0, got {size!r}")
+    q = view.quote(market_id)
     if q is None:
-        raise OrderError(f"{order.market_id} has no quote at or before {view.t}")
+        raise OrderError(f"{market_id} has no quote at or before {view.t}")
     age = view.t - q.ts
     if age > max_quote_age:
         return None
-    mid = q.mid if order.side == "yes" else 1 - q.mid
-    return Fill(order, view.t, mid, age.total_seconds() / 60)
+    mid = q.mid if side == "yes" else 1 - q.mid
+    return Fill(market_id, side, float(size), view.t, mid, age.total_seconds() / 60)
 
 
 @dataclass(frozen=True)
@@ -129,22 +137,22 @@ def _settle(fills: list[Fill], data: Dataset, costs: Costs) -> list[dict]:
     """Bets with profit, from outcomes, after every fill is committed."""
     bets = []
     for f in fills:
-        o = data.outcome_by_id.get(f.order.market_id)
+        o = data.outcome_by_id.get(f.market_id)
         if o is None:
             continue  # never resolved: no profit to count
-        won = o.won if f.order.side == "yes" else not o.won
+        won = o.won if f.side == "yes" else not o.won
         cost = cost_per_share(f.mid, costs.added, costs.fee_rate)
         bets.append({
-            "market_id": f.order.market_id,
-            "target": data.by_id[f.order.market_id].day,
+            "market_id": f.market_id,
+            "target": data.by_id[f.market_id].day,
             "t": f.t,
-            "side": f.order.side,
-            "size": f.order.size,
+            "side": f.side,
+            "size": f.size,
             "mid": f.mid,
             "cost": cost,
             "quote_age_min": f.quote_age_min,
             "won": won,
-            "profit": settle(cost, won, f.order.size),
+            "profit": settle(cost, won, f.size),
         })
     return bets
 

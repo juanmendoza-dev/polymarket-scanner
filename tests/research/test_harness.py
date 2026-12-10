@@ -368,3 +368,58 @@ def test_quote_age_boundary(lab):
     older = run(buy_every_yes, one_market(DECIDE - age - timedelta(microseconds=1)), hypothesis="H0.synthetic",
                 split="train", max_quote_age=age, **lab)
     assert (older.n_bets, older.stale) == (0, 1)
+
+
+# ---- orders are copied when they're committed ----
+
+class ReturnsLookalikes:
+    """Returns objects that look like orders but aren't Order."""
+
+    def __call__(self, view):
+        from types import SimpleNamespace
+        return [SimpleNamespace(market_id=m.market_id, side="yes", size=2.0) for m in view.open_markets()
+                if m.decide_at == view.t]
+
+
+def test_only_order_instances_are_accepted(lab, edge_world):
+    with pytest.raises(OrderError, match="Order objects"):
+        run(ReturnsLookalikes(), edge_world, hypothesis="H0.synthetic", split="train", **lab)
+    assert [t["status"] for t in lab["registry"].trials()] == ["raised: OrderError"]
+
+
+class RewritesItsOrders:
+    """Buys No on every market, keeps the Order objects, and once a market has resolved flips the kept order to
+    the side that won. Nothing private is touched: the outcome is public by then."""
+
+    def __init__(self):
+        self.kept = {}
+
+    def __call__(self, view):
+        for o in view.resolved():
+            if o.market_id in self.kept:
+                object.__setattr__(self.kept.pop(o.market_id), "side", "yes" if o.won else "no")
+        orders = [Order(m.market_id, "no", 2.0) for m in view.open_markets() if m.decide_at == view.t]
+        self.kept.update((o.market_id, o) for o in orders)
+        return orders
+
+
+def test_settlement_uses_the_committed_order(lab, edge_world):
+    r = run(RewritesItsOrders(), edge_world, hypothesis="H0.synthetic", split="train", **lab)
+    assert r.n_bets == 80 * 30
+    assert {b["side"] for b in r.bets} == {"no"}
+    assert sum(b["won"] for b in r.bets) < 0.8 * r.n_bets  # would be every resolved one if the rewrite counted
+
+
+class SizedOrders:
+    def __init__(self, size):
+        self.size = size
+
+    def __call__(self, view):
+        return [Order(m.market_id, "yes", self.size) for m in view.open_markets() if m.decide_at == view.t]
+
+
+def test_bad_sizes_are_refused(lab, edge_world):
+    for size in (math.inf, math.nan, True, 0, -1):
+        with pytest.raises(OrderError, match="size"):
+            run(SizedOrders(size), edge_world, hypothesis="H0.synthetic", split="train", **lab)
+    assert len(lab["registry"].trials()) == 5
