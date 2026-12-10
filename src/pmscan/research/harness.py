@@ -282,13 +282,13 @@ def run(strategy: Strategy, data: Dataset, *, hypothesis: str, split: str, seale
     name = getattr(strategy, "name", None) or getattr(strategy, "__name__", None) or type(strategy).__name__
     blob = pickled(strategy) if isolate else None  # refused before the trial starts: it never ran
 
-    # The trial counts from here, before the strategy sees anything: a run that raises, is interrupted or is killed
+    # The trial counts from here (the registry refuses it first if the family ran on another split), before the strategy sees anything: a run that raises, is interrupted or is killed
     # still counts toward its family.
     trial = registry._start(
         hypothesis=hypothesis, strategy=name, params=dict(getattr(strategy, "params", {}) or {}), split=split,
         fingerprint=fingerprint(visible), costs={"added": costs.added, "fee_rate": costs.fee_rate},
         max_quote_age=max_quote_age.total_seconds(), isolated=isolate, alpha=ALPHA,
-        split_path=str(sealed.split_path.resolve()),
+        split_path=str(sealed.split_path.resolve()), split_sha=sealed.split_sha,
     )
     try:
         report = _evaluate(strategy, blob, visible, bettable, costs, max_quote_age, trial, registry, name)

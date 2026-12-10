@@ -10,7 +10,7 @@ from pmscan.research.harness import one_sided_p, run, shuffle_signals
 from pmscan.research.holdout import SealedSplit, SplitSpec, fix_split
 from pmscan.research.strategy import Costs, Dataset, LookaheadError, Market, Order, OrderError, Outcome, Quote
 from pmscan.research.synthetic import SignalEdge, buy_every_yes, make_world
-from pmscan.research.trials import TrialRegistry
+from pmscan.research.trials import RegistryError, TrialRegistry
 from research_strategies import (
     GivesUpWhenLosing,
     ReturnsLookalikes,
@@ -474,3 +474,19 @@ def test_markets_resolved_before_their_decision_are_counted(lab):
     assert (r.n_bets, r.unsettled, r.never_open) == (1, 0, 2)
     assert lab["registry"].trials()[0]["headline"]["never_open"] == 2
     assert "| markets never offered | 2 " in "\n".join(r.lines())
+
+
+def test_split_change_is_refused_by_run(tmp_path, edge_world):
+    reg = TrialRegistry(tmp_path / "trials.jsonl")
+    fix_split(SPEC, tmp_path / "a" / "split.json")
+    fix_split(SplitSpec(holdout_from=date(2026, 6, 1)), tmp_path / "b" / "split.json")
+    first = SealedSplit(tmp_path / "a" / "split.json", tmp_path / "u", tmp_path / "l")
+    moved = SealedSplit(tmp_path / "b" / "split.json", tmp_path / "u", tmp_path / "l")
+    run(buy_every_yes, edge_world, hypothesis="H0.synthetic", split="train", sealed=first, registry=reg)
+    with pytest.raises(RegistryError, match="split"):
+        run(buy_every_yes, edge_world, hypothesis="H0.other", split="train", sealed=moved, registry=reg)
+    assert reg.count("H0") == 1
+    assert reg.trials()[0]["split_sha"] == first.split_sha != moved.split_sha
+    run(buy_every_yes, edge_world, hypothesis="H7.fresh", split="train", sealed=moved, registry=reg)  # its own family
+    run(buy_every_yes, edge_world, hypothesis="H0.synthetic", split="train", sealed=first, registry=reg)
+    assert reg.counts() == {"H0": 2, "H7": 1}

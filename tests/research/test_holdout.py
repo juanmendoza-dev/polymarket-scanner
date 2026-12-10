@@ -13,6 +13,7 @@ from pmscan.research.holdout import (
     SplitSpec,
     fix_split,
 )
+from pmscan.research.synthetic import make_world
 
 DAYS = [date(2026, 4, 1) + timedelta(days=i) for i in range(240)]
 SPEC = SplitSpec(holdout_from=date(2026, 10, 15), holdout_every_nth_week=4, validation_from=date(2026, 9, 1))
@@ -117,3 +118,91 @@ def test_no_split_file_raises(tmp_path):
 def test_nth_week_must_be_at_least_two():
     with pytest.raises(ValueError):
         SplitSpec(holdout_every_nth_week=1)
+
+
+def test_empty_unlock_note_is_refused(paths):
+    s = SealedSplit(**paths)
+    for blank in ("", "  \n\t "):
+        paths["unlock_path"].write_text(blank, encoding="utf-8")
+        with pytest.raises(HoldoutError, match="empty"):
+            s.holdout_days(DAYS)
+    paths["unlock_path"].write_text("final test of H4.longshot v3", encoding="utf-8")
+    assert s.holdout_days(DAYS)
+    assert [(r["allowed"], r.get("refused")) for r in s.access_log()] == [
+        (False, "empty unlock note"), (False, "empty unlock note"), (True, None)]
+
+
+def test_access_log_edits_are_detected(paths):
+    s = SealedSplit(**paths)
+    with pytest.raises(HoldoutError):
+        s.holdout_days(DAYS)
+    paths["unlock_path"].write_text("go", encoding="utf-8")
+    s.holdout_days(DAYS)  # the allowed use, in the middle
+    paths["unlock_path"].unlink()
+    with pytest.raises(HoldoutError):
+        s.holdout_days(DAYS)
+    lines = paths["access_log"].read_text(encoding="utf-8").splitlines()
+    del lines[1]  # erase the use, so the next one wouldn't be flagged as a reuse
+    paths["access_log"].write_text("\n".join(lines) + "\n", encoding="utf-8")
+    with pytest.raises(HoldoutError, match="edited"):
+        s.access_log()
+    paths["unlock_path"].write_text("go again", encoding="utf-8")
+    with pytest.raises(HoldoutError, match="edited"):
+        s.holdout_days(DAYS)
+
+
+def test_split_without_holdout_is_refused(tmp_path):
+    for spec in ({}, {"validation_from": date(2026, 9, 1)}, {"embargo_days": 3}):
+        with pytest.raises(ValueError, match="needs a holdout"):
+            SplitSpec(**spec)
+    (tmp_path / "split.json").write_text('{"validation_from": "2026-09-01"}', encoding="utf-8")
+    with pytest.raises(ValueError, match="needs a holdout"):
+        SealedSplit(tmp_path / "split.json", tmp_path / "u", tmp_path / "l")
+
+
+EMBARGO = SplitSpec(holdout_from=date(2026, 10, 15), holdout_every_nth_week=4, validation_from=date(2026, 9, 1),
+                    embargo_days=3)
+
+
+def embargo_truth(d: date) -> bool:
+    return not holdout_truth(d) and any(holdout_truth(d + timedelta(days=k)) for k in range(-3, 4))
+
+
+def test_embargo_days_are_neither_train_nor_validation(tmp_path):
+    fix_split(EMBARGO, tmp_path / "split.json")
+    paths = {"split_path": tmp_path / "split.json", "unlock_path": tmp_path / "UNLOCK_HOLDOUT",
+             "access_log": tmp_path / "access.jsonl"}
+    s = SealedSplit(**paths)
+    train, val = set(s.train_days(DAYS)), set(s.validation_days(DAYS))
+    paths["unlock_path"].write_text("test", encoding="utf-8")
+    hold = set(s.holdout_days(DAYS))
+    embargo = {d for d in DAYS if embargo_truth(d)}
+    assert len(embargo) > 30
+    assert hold == {d for d in DAYS if holdout_truth(d)}
+    assert not embargo & (train | val | hold)
+    assert train | val | hold | embargo == set(DAYS)
+    # the holdout week of Mon 2026-04-20: three days on each side are embargo, the fourth is train
+    assert {date(2026, 4, 17), date(2026, 4, 19), date(2026, 4, 27), date(2026, 4, 29)} <= embargo
+    assert {date(2026, 4, 16), date(2026, 4, 30)} <= train
+    assert SealedSplit(**paths).split_sha != SealedSplit(**{**paths, "split_path": _fixed(tmp_path, SPEC)}).split_sha
+
+
+def _fixed(tmp_path, spec):
+    path = tmp_path / "other" / "split.json"
+    fix_split(spec, path)
+    return path
+
+
+def test_visible_drops_holdout_rows(tmp_path):
+    fix_split(EMBARGO, tmp_path / "split.json")
+    s = SealedSplit(tmp_path / "split.json", tmp_path / "u", tmp_path / "l")
+    world = make_world(days=240, markets_per_day=2, seed=6)
+    v = s.visible(world)
+    keep = {d for d in world.days if not holdout_truth(d) and not embargo_truth(d)}
+    assert set(v.days) == keep and len(keep) < len(world.days) - 60
+    ids = {m.market_id for m in v.markets}
+    assert ids == {m.market_id for m in world.markets if m.day in keep}
+    for rows in (v.quotes, v.signals, v.outcomes):
+        assert rows and {r.market_id for r in rows} <= ids
+    assert s.visible(world.days) == sorted(keep)
+    assert s.access_log() == []

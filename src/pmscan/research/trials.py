@@ -60,32 +60,32 @@ def _hash(line: str) -> str:
     return hashlib.sha256(line.encode("utf-8")).hexdigest()
 
 
-class TrialRegistry:
-    def __init__(self, path: Path = DEFAULT_PATH):
-        self.path = Path(path)
+class _Chain:
+    """An append-only JSONL file in which every line carries the hash of the line before it. The trial log and the
+    holdout access log both use it; `error` is the exception each raises when its chain is broken."""
 
-    def _lines(self) -> list[str]:
+    def __init__(self, path: Path, error: type[Exception] = RegistryError):
+        self.path = Path(path)
+        self.error = error
+
+    def lines(self) -> list[str]:
         if not self.path.exists():
             return []
         return [ln for ln in self.path.read_bytes().decode("utf-8").splitlines() if ln.strip()]
 
-    def _checked(self) -> list[str]:
+    def checked(self) -> list[str]:
         """The lines, after checking the hash chain."""
-        lines = self._lines()
+        lines = self.lines()
         prev = ""
         for i, line in enumerate(lines):
             rec = json.loads(line)
             if rec.get("prev") != prev:
-                raise RegistryError(f"{self.path}: line {i + 1} doesn't follow the line before it; the log was edited")
+                raise self.error(f"{self.path}: line {i + 1} doesn't follow the line before it; the log was edited")
             prev = _hash(line)
         return lines
 
-    def verify(self) -> int:
-        """Check the hash chain. Returns the number of trials; raises RegistryError if any line was changed,
-        removed or reordered."""
-        return len(_merge(self._checked()))
-
-    def _write(self, lines: list[str], rec: dict) -> dict:
+    def write(self, lines: list[str], rec: dict) -> dict:
+        """Append `rec` after `lines` (the checked lines), chained to the last of them; returns it as written."""
         rec["prev"] = _hash(lines[-1]) if lines else ""
         line = json.dumps(rec, sort_keys=True, default=str)
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -93,13 +93,30 @@ class TrialRegistry:
             f.write((line + "\n").encode("utf-8"))
         return json.loads(line)
 
+
+class TrialRegistry:
+    def __init__(self, path: Path = DEFAULT_PATH):
+        self.path = Path(path)
+        self._chain = _Chain(self.path)
+
+    def verify(self) -> int:
+        """Check the hash chain. Returns the number of trials; raises RegistryError if any line was changed,
+        removed or reordered."""
+        return len(_merge(self._chain.checked()))
+
     def _new_trial(self, record: str, hypothesis: str, strategy: str, params: dict, split: str, fingerprint: str,
                    costs: dict, extra: dict) -> dict:
         family = family_of(hypothesis)
         if split not in SPLITS:
             raise RegistryError(f"split must be one of {SPLITS}, got {split!r}")
         commit, dirty = git_state(Path(__file__).resolve().parent)  # the repo of the code that ran
-        lines = self._checked()
+        lines = self._chain.checked()
+        split_sha = extra.get("split_sha")
+        for t in _merge(lines):
+            if t["family"] == family and t.get("split_sha") not in (None, split_sha):
+                raise RegistryError(f"{family} was run with split {t['split_sha'][:12]} ({t['trial_id']}), this run "
+                                    f"uses {str(split_sha)[:12]}: a family's split can't change after it has "
+                                    "searched")
         rec = {
             "record": record,
             "trial_id": f"T{len(_merge(lines)) + 1:05d}",
@@ -115,7 +132,7 @@ class TrialRegistry:
             "costs": costs,
             "log_path": str(self.path.resolve()),
         } | extra
-        return self._write(lines, rec)
+        return self._chain.write(lines, rec)
 
     def append(self, *, hypothesis: str, strategy: str, params: dict, split: str, fingerprint: str,
                costs: dict, n_bets: int, headline: dict) -> dict:
@@ -130,7 +147,7 @@ class TrialRegistry:
 
     def _finish(self, trial_id: str, *, status: str, n_bets: int | None = None, headline: dict | None = None) -> dict:
         """The harness's second line: how the trial ended (DONE with its numbers, or "raised: <type>")."""
-        lines = self._checked()
+        lines = self._chain.checked()
         trial = next((t for t in _merge(lines) if t["trial_id"] == trial_id), None)
         if trial is None or trial["record"] != "start":
             raise RegistryError(f"{trial_id} wasn't started by the harness")
@@ -138,12 +155,12 @@ class TrialRegistry:
             raise RegistryError(f"{trial_id} already finished ({trial['status']})")
         rec = {"record": "finish", "trial_id": trial_id, "ts": _now(), "status": status, "n_bets": n_bets,
                "headline": headline}
-        return self._write(lines, rec)
+        return self._chain.write(lines, rec)
 
     def trials(self) -> list[dict]:
         """Every trial, oldest first, one dict each with a `status`: DONE, "raised: <type>", or STARTED for a run
         that never finished (killed, or still running). Fresh copies; changing them changes nothing on disk."""
-        return _merge(self._lines())
+        return _merge(self._chain.lines())
 
     def counts(self) -> dict[str, int]:
         """Trials per hypothesis family, counting every trial that started."""
