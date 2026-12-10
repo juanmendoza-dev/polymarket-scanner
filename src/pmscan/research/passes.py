@@ -19,6 +19,9 @@ from datetime import datetime, timedelta
 from pmscan.research.strategy import Costs, Dataset, Order, OrderError, Strategy, View
 
 SIDES = ("yes", "no")
+_WHERE = ("A fresh interpreter imports the strategy by name: define it in a .py module, and run scripts under "
+          "`if __name__ == \"__main__\":`. Code piped into python, or a strategy defined in a notebook, can't be "
+          "imported that way; there, import the strategy from a module, or pass isolate=False.")
 
 
 @dataclass(frozen=True)
@@ -122,7 +125,10 @@ def _isolated_passes(blob: bytes, worlds: list[Dataset], bettable: frozenset[str
         for world in worlds:
             recv, send = ctx.Pipe(duplex=False)
             proc = ctx.Process(target=_child, args=(send, blob, world, bettable, costs, max_quote_age), daemon=True)
-            proc.start()
+            try:
+                proc.start()
+            except (BrokenPipeError, EOFError) as e:
+                raise ChildProcessError(f"a fresh interpreter couldn't start ({e}). {_WHERE}") from e
             send.close()
             procs.append(proc)
             conns.append(recv)
@@ -132,7 +138,8 @@ def _isolated_passes(blob: bytes, worlds: list[Dataset], bettable: frozenset[str
                 kind, value, tb = conn.recv()
             except EOFError:
                 proc.join()
-                raise ChildProcessError(f"an isolated pass died without a result (exit code {proc.exitcode})")
+                raise ChildProcessError(f"an isolated pass died without a result (exit code {proc.exitcode}). "
+                                        f"{_WHERE}")
             if kind == "raised":
                 value.add_note(f"raised in the isolated pass:\n{tb}")
                 raise value

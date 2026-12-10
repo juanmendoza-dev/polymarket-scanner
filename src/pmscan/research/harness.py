@@ -217,6 +217,9 @@ class Report:
         else:
             p_text = f"{self.p_value:.4g}"
 
+        def pct(x):
+            return "n/a" if x is None else f"{x * 100:+.2f}%"
+
         def age(x):
             return "n/a" if x is None else f"{x:,.0f} min"
 
@@ -245,6 +248,7 @@ class Report:
             f"{self.max_quote_age.total_seconds() / 60:g} min) |",
             f"| quote age at fill | {age(self.quote_age_min[0])} median, {age(self.quote_age_min[1])} max |",
             f"| profit per bet | {usd(self.profit_per_bet)} |",
+            f"| profit per dollar staked | {pct(self.profit / self.staked if self.staked else None)} |",
             f"| 95% range, whole dates resampled | {usd(self.range_dates[0])} to {usd(self.range_dates[1])} |",
             f"| 95% range, whole weeks resampled | {usd(self.range_weeks[0])} to {usd(self.range_weeks[1])} |",
             f"| one-sided p (t on ISO-week totals, {self.n_weeks} weeks) | {p_text} |",
@@ -330,6 +334,7 @@ def _evaluate(strategy: Strategy, blob: bytes | None, visible: Dataset, bettable
     bar = significance_bar(n_trials, ALPHA)
     headline = {
         "profit": sum(b["profit"] for b in bets),
+        "staked": sum(b["size"] for b in bets),
         "profit_per_bet": per_bet,
         "range_dates": list(r_dates),
         "range_weeks": list(r_weeks),
@@ -348,7 +353,7 @@ def _evaluate(strategy: Strategy, blob: bytes | None, visible: Dataset, bettable
     }
     return Report(
         trial_id=trial["trial_id"], hypothesis=trial["hypothesis"], strategy=name, split=trial["split"],
-        n_bets=len(bets), staked=sum(b["size"] for b in bets), profit=headline["profit"], profit_per_bet=per_bet,
+        n_bets=len(bets), staked=headline["staked"], profit=headline["profit"], profit_per_bet=per_bet,
         range_dates=r_dates, range_weeks=r_weeks, n_weeks=n_weeks, p_value=p, bar=bar, placebo_bets=len(placebo_bets),
         placebo_profit_per_bet=headline["placebo_profit_per_bet"], placebo_informative=headline["placebo_informative"],
         placebo_problem=headline["placebo_problem"], isolated=blob is not None, log_path=trial["log_path"],
