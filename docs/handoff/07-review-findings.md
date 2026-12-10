@@ -18,7 +18,7 @@ Date: 2026-12-10. Reviewer: Agent 1, on the Mac. HEAD at review time: `d121526`.
 
 - **Read**: `AGENTS.md`, `docs/handoff/agents.md`, `06-research-harness-summary.md`, `docs/research-harness.md`, the 01 and 04 reviews, all of `src/pmscan/research/`, all of `tests/research/`, the reused weather functions (`rule.cost_per_share`, `rule.settle`, `summary.bootstrap_range`, `summary.block_bootstrap_range`, `diagnostics.break_even`), `docs/hypotheses.md` and `docs/paper-test-design.md`.
 - **Suite**: `uv run pytest` gives **366 passed** (25.4s). `tests/research` alone gives **54 passed**.
-- **Blind**: I didn't open `data/` or run `backtest`, `check`, `scan`, `score` or `datacheck`, and I made no network calls. One setup command contained an `ls` of `data/` with its output sent to `/dev/null`; nothing was shown or read. Every number below comes from synthetic worlds (`make_world` or hand-built `Dataset`s). Probe results are given as pass/fail, counts and p-values, not profit figures.
+- **Blind**: I didn't open `data/` or run `backtest`, `check`, `scan`, `score` or `datacheck`, and I made no network calls. One setup command contained an `ls` of `data/` with its output sent to `/dev/null`; nothing was shown or read. Two plain-text edits (one probe script in the scratchpad, one line of `agent2-prompt.md`) were done with bare `python3` instead of `uv run`; they ran no project code. Every number below comes from synthetic worlds (`make_world` or hand-built `Dataset`s). Probe results are given as pass/fail, counts and p-values, not profit figures.
 - **Scratch**: I used this session's scratchpad, `/private/tmp/claude-501/s/172619550635/scratchpad`, not the path named in the prompt, which belongs to another session.
   - Probes ran from inside it with explicit temp paths, so no default `data/research/...` path could land in the repo.
   - Each probe asserted that `pmscan.research.__file__` was the scratch copy before running.
@@ -291,7 +291,7 @@ The third row also passes 0.04, which fails its own rank (0.04 > 2/3 × 0.05).
   - a UTF-8 BOM gives a `JSONDecodeError`: loud, acceptable
 
 **Fix**
-- Put a cross-platform lock around `verify` + `append`: an `O_CREAT|O_EXCL` lock file with retry, or `msvcrt`/`fcntl`.
+- Put a cross-platform lock around `verify` + `append`, using an OS lock that is released when the process dies (`fcntl.flock`, `msvcrt.locking`). A plain lock file left behind by a hard kill would block every later append.
 - Turn parse errors into `RegistryError` with the line number.
 - Add `registry.head()` (last line's hash) and write in the docs that anchoring it somewhere else (a commit) is what makes rewrites and tail deletions visible.
 - Fix the "by another tool" wording.
@@ -357,6 +357,20 @@ These are listed in the mutation table below. The ones that matter:
 - `verify()` reads the file twice, and `append` reads it a third time (`trials.py:61`, `:66`, `:74`).
 
 ---
+
+## Checked and sound (don't redo)
+
+- **The `t` boundary** for quotes, signals, outcomes, `resolved()` and `open_markets()`: data at exactly `t` is known and one tick later isn't (`test_snapshot.py:38-52`). N1-N5 are caught.
+- **`view._data` is the visible split only** (`harness.py:223`, `:226`). Holdout rows aren't in it. The `View` returns tuples of frozen records, and `_cut` returns copies.
+- **The split doesn't move with the data.** `_part` (`holdout.py:46-54`) uses only the fixed dates in the spec and `WEEK_EPOCH`, nothing derived from the dataset. Adding data later never moves an existing date between parts.
+- **Second holdout use, "flag, don't refuse":** not safe as built, because deleting the access log erases the flag (#12). It becomes acceptable once the access log is chained and the final holdout evaluation writes to the trial log. I'm keeping the earlier choice (flag) and not proposing to flip it.
+- **The bootstrap is imported, not copied** (`harness.py:31`), so it can't drift from the weather package's.
+- **The cost and settlement formula**, recomputed by hand on four orders including a No side and an unresolved market (#10).
+- **Bonferroni and BH are correct when no p-value is NaN**: seven BH cases and four Bonferroni cases by hand (#5). Ties never split at the step-up boundary.
+- **The shuffle** is seeded, deterministic and grouped by `(date, name)` in sorted order. Prices, outcomes and timestamps stay where they were (`test_shuffle_moves_signal_values_within_date_only`; P1 and P2 are caught).
+- **The hash formula.** The chain-rewrite probe (#14) recomputed every line's hash independently with `hashlib.sha256(line)`, and `verify()` agreed.
+- **Trial log encoding.** CRLF conversion and non-ASCII ids keep the chain valid (#14).
+- **The cost curve** re-prices the same fills (`harness.py:134-138`). It is monotone in cost, and `break_even` is the weather function.
 
 ## Mutation results
 

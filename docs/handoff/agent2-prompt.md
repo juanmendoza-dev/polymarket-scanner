@@ -37,6 +37,7 @@ Every named test is **new**, one test function each, no `parametrize`, so the co
    - Write a hash-chained "started" record before the first pass; it counts toward the family from then.
    - Finish with a result record, or a `raised: <ExceptionType>` record from a `finally` that catches `BaseException` and re-raises.
    - `count()` counts started trials. `trials()` returns one merged dict per trial with a `status`.
+   - `append` stays a one-line complete record that counts as started, so the existing `test_trials.py` tests hold. `run` uses separate start and finish calls (two lines, merged by `trials()`).
    - Flip `test_harness.py:86` to expect one trial with status `raised`.
    - New tests: `test_raising_run_is_counted`, `test_interrupted_run_is_counted` (KeyboardInterrupt, re-raised).
 2. **#2 No fills at stale quotes** (`harness.py`).
@@ -58,7 +59,7 @@ Every named test is **new**, one test function each, no `parametrize`, so the co
    - By default, run each pass in a fresh interpreter (`multiprocessing.get_context("spawn")`). Strategies must then be picklable: give a clear error for closures and lambdas.
    - Keep an in-process mode (`isolate=False`) for tests that observe through closures. The report and the trial line must say `isolated: false`.
    - In both modes, flag the placebo as broken when it has 0 bets while the real pass has bets, or when a "not informative" placebo's fills differ from the real fills.
-   - Existing tests that observe through closures may pass `isolate=False`.
+   - Existing tests whose strategy is a nested function or closure may pass `isolate=False`. That covers `peeker`, `cheat`, `stale`, `cheap_yes`, `looker`, `historian`, `strat` and `spy`; under spawn they wouldn't pickle.
    - New tests:
      - `test_class_level_state_does_not_reach_the_placebo` (class-level `seen = set()`)
      - `test_module_cache_does_not_carry_to_the_next_trial`: module-level dict of resolved outcomes, `make_world(edge_sd=0)`, two runs; assert the second doesn't pass the bar
@@ -110,10 +111,11 @@ Every named test is **new**, one test function each, no `parametrize`, so the co
       - `test_split_without_holdout_is_refused`
       - `test_embargo_days_are_neither_train_nor_validation`
       - `test_visible_drops_holdout_rows`
-13. **#14** Cross-platform lock around `verify` + `append`: an `O_CREAT|O_EXCL` lock file with retry and timeout. Parse errors become `RegistryError` with the line number. Add `registry.head()`. Fix the "by another tool" wording in `trials.py` and the docs. New tests:
+13. **#14** Cross-platform lock around `verify` + `append`, using an OS lock that is released when the process dies: `fcntl.flock` on POSIX, `msvcrt.locking` on Windows, on a side file. Fix 1 is built around hard kills, so a leftover lock file must never block later appends. Parse errors become `RegistryError` with the line number. Add `registry.head()`. Fix the "by another tool" wording in `trials.py` and the docs. New tests:
     - `test_concurrent_appends_keep_the_chain`: 4 spawned processes × 10 appends; 40 lines, `verify()` passes
     - `test_half_written_line_raises_registry_error`
     - `test_head_is_the_last_line_hash`
+    - `test_lock_is_released_when_a_writer_dies`: a spawned process takes the lock and calls `os._exit(1)`; the parent's append then succeeds
 14. **#15 Tests for the surviving mutations.**
     - `test_no_fill_is_priced_at_one_minus_the_yes_mid` (N12; hand-built dataset, cost written out)
     - `test_fill_refuses_bad_side_and_missing_quote` (N8, N10)
@@ -131,7 +133,7 @@ Every named test is **new**, one test function each, no `parametrize`, so the co
 
 `test_trials.py::test_the_only_public_writer_is_append` may be updated to the new public set. Say so in 08.
 
-**Count.** 46 new tests, so the suite must end at **366 + 46 = 412 passed** under `uv run pytest`. If a fix genuinely needs a different test split, explain it in 08 and give the new total. Nothing may be skipped or xfailed.
+**Count.** 47 new tests, so the suite must end at **366 + 47 = 413 passed** under `uv run pytest`. If a fix genuinely needs a different test split, explain it in 08 and give the new total. Nothing may be skipped or xfailed.
 
 ## Mutation re-check (required)
 
@@ -168,7 +170,7 @@ Numbered to match 07's findings. For each:
 Also include:
 - the test count before (366) and after
 - the mutation table: one revert per fix plus the 16 former survivors, with M0 and MX
-- the #18 timings
+- the #18 timings, and the full suite's run time before and after (spawn adds a process for each pass)
 - anything skipped and why
 - what still needs the user: the holdout shape (tail only, or interleaved weeks with `embargo_days`) before the first real `fix_split`, and the `max_quote_age` default
 - that #4 (spawn) and #13 (lock) still need a run on the Windows PC; don't claim them done there
