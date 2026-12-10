@@ -182,6 +182,8 @@ Spawned children inherit the parent's `sys.path`, so they import the copy. MX pr
 
 **Result: every revert turns its named test red; all 16 former survivors are now caught; R17 (behaviour-preserving) stays green, as it should.** 58 runs: M0, MX, 37 reverts, 19 survivor rows (N17, N21 and N22 have two variants each).
 
+R-ids follow the prompt's fix numbers, which differ from 07's finding numbers after 12. R1-R12 are 07's #1-#13 (R12 covers #12 and #13), R13 is #14 (the trial log lock), R15 is #16, R16 is #17 and R17 is #18. The N rows are 07's #15 (the prompt's fix 14).
+
 | id | mutation | result | caught by |
 |---|---|---|---|
 | M0 | none (control) | 101 passed | |
@@ -243,7 +245,7 @@ Spawned children inherit the parent's `sys.path`, so they import the copy. MX pr
 | N27 | BH `<=` to `<` | 1 failed | `test_bh_passes_at_equality` |
 | N35 | zero-SE guard removed | 1 failed | `test_one_sided_p_hand_value` |
 
-Fix 14 (07's #15) is the N rows. The old N15, N16, N17 and N35 targeted the normal-approximation `one_sided_p`, which no longer exists, so they're rewritten against the new p code: per-bet clusters, per-date clusters, the G/(G−1) factor or the df, and the zero-SE guard. Each research run took 25-30s (R13b 58s, the lock timeout), three slices in parallel.
+The old N15, N16, N17 and N35 targeted the normal-approximation `one_sided_p`, which no longer exists, so they're rewritten against the new p code: per-bet clusters, per-date clusters, the G/(G−1) factor or the df, and the zero-SE guard. Each research run took 25-30s (R13b 58s, the lock timeout), three slices in parallel.
 
 ## Timings
 
