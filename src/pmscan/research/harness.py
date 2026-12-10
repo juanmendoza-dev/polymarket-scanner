@@ -106,6 +106,14 @@ def _settle(fills: list[Fill], data: Dataset, costs: Costs) -> list[dict]:
     return bets
 
 
+def _never_open(data: Dataset, bettable: frozenset[str]) -> int:
+    """Bettable markets that resolved at or before their decision time. They're never offered to the strategy, so
+    if early resolution goes with one side (a "by date" market resolves early when Yes happens), the sample leans to
+    the other side. The count makes that visible."""
+    return sum(1 for m in data.markets if m.market_id in bettable and (o := data.outcome_by_id.get(m.market_id))
+               and o.resolved_at <= m.decide_at)
+
+
 def _per_bet(bets: list[dict]) -> float | None:
     return sum(b["profit"] for b in bets) / len(bets) if bets else None
 
@@ -166,6 +174,7 @@ class Report:
     placebo_problem: str | None  # set when the placebo can't be trusted; the run then doesn't pass the bar
     unsettled: int  # committed orders whose market never resolved; not in n_bets
     stale: int  # orders not filled: the latest quote was older than max_quote_age; not in n_bets
+    never_open: int  # bettable markets that resolved at or before their own decision time, so were never offered
     max_quote_age: timedelta
     quote_age_min: tuple[float | None, float | None]  # median and max age of the quotes the fills used, minutes
     curve: list[dict]
@@ -220,6 +229,7 @@ class Report:
             "| | |",
             "|---|---|",
             f"| bets | {self.n_bets} (${self.staked:,.0f} staked; {self.unsettled} orders never resolved, left out) |",
+            f"| markets never offered | {self.never_open} resolved at or before their own decision time |",
             f"| orders at stale quotes | {self.stale} not filled (latest quote older than "
             f"{self.max_quote_age.total_seconds() / 60:g} min) |",
             f"| quote age at fill | {age(self.quote_age_min[0])} median, {age(self.quote_age_min[1])} max |",
@@ -319,6 +329,7 @@ def _evaluate(strategy: Strategy, blob: bytes | None, visible: Dataset, bettable
         "placebo_problem": _placebo_problem(real, placebo),
         "unsettled": len(fills) - len(bets),
         "stale": real.stale,
+        "never_open": _never_open(visible, bettable),
         "quote_age_median_min": statistics.median(ages) if ages else None,
         "quote_age_max_min": max(ages) if ages else None,
         "break_even": break_even(curve),
@@ -330,7 +341,7 @@ def _evaluate(strategy: Strategy, blob: bytes | None, visible: Dataset, bettable
         placebo_profit_per_bet=headline["placebo_profit_per_bet"], placebo_informative=headline["placebo_informative"],
         placebo_problem=headline["placebo_problem"], isolated=blob is not None, log_path=trial["log_path"],
         split_path=trial["split_path"],
-        unsettled=headline["unsettled"], stale=real.stale, max_quote_age=max_quote_age,
+        unsettled=headline["unsettled"], stale=real.stale, never_open=headline["never_open"], max_quote_age=max_quote_age,
         quote_age_min=(headline["quote_age_median_min"], headline["quote_age_max_min"]), curve=curve, break_even=headline["break_even"], n_trials=n_trials,
         headline=headline, bets=bets,
     )

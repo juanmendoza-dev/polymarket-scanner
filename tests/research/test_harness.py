@@ -457,3 +457,20 @@ def test_fill_costing_a_dollar_or_more_is_refused(lab):
     r = run(buy_every_yes, one_market(DECIDE - timedelta(hours=1), 0.97), hypothesis="H0.synthetic", split="train",
             costs=Costs(added=0.02), **lab)
     assert r.n_bets == 1 and r.bets[0]["cost"] == pytest.approx(0.99 + 0.01 * 0.99 * 0.01)
+
+
+def test_markets_resolved_before_their_decision_are_counted(lab):
+    late = datetime(2026, 5, 1, 23, tzinfo=timezone.utc)
+    world = Dataset(
+        [Market("normal", date(2026, 5, 1), DECIDE), Market("early", date(2026, 5, 1), DECIDE),
+         Market("at_decision", date(2026, 5, 2), DECIDE + timedelta(days=1))],
+        [Quote(DECIDE - timedelta(hours=1), m, 0.4) for m in ("normal", "early")]
+        + [Quote(DECIDE + timedelta(hours=23), "at_decision", 0.4)],
+        [],
+        [Outcome("normal", late, True), Outcome("early", DECIDE - timedelta(hours=2), True),
+         Outcome("at_decision", DECIDE + timedelta(days=1), True)],  # resolved exactly at its decision time
+    )
+    r = run(buy_every_yes, world, hypothesis="H0.synthetic", split="train", **lab)
+    assert (r.n_bets, r.unsettled, r.never_open) == (1, 0, 2)
+    assert lab["registry"].trials()[0]["headline"]["never_open"] == 2
+    assert "| markets never offered | 2 " in "\n".join(r.lines())
