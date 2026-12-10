@@ -4,16 +4,26 @@ Testing many variants on the same data guarantees some look good by luck. The re
 visible, so the significance bar can rise with it. The public way to write is `append`, one complete trial per line.
 The harness writes a trial in two lines instead: a "start" line before the strategy sees any data, which counts toward
 the family from then on, and a "finish" line with the result or the exception that ended the run. A run that is
-killed leaves only its start line, and still counts. Each line carries the hash of the line before it, so editing,
-deleting or reordering earlier lines (by hand or by another tool) is detected and the next append refuses to run.
-Changing or dropping the newest lines can't be seen from the file alone; keeping a copy of the log (or committing its
-last line's hash) somewhere else is what covers that.
+killed leaves only its start line, and still counts.
+
+Each line carries the hash of the line before it, so editing, deleting or reordering earlier lines by hand, or with a
+tool that doesn't recompute the hashes, is detected, and the next append refuses to run. The chain has no secret: a
+tool that rewrites the file and recomputes every hash passes `verify`, and changing or dropping the newest lines can't
+be seen from the file alone. Writing `head()` (the last line's hash) somewhere else from time to time, a commit
+message for example, is what makes those visible.
+
+Reads and appends hold an OS lock on a side file (`trials.jsonl.lock`), so parallel search workers can share one log.
+The OS drops the lock when its process dies, so a writer killed mid-way never blocks the next; the side file itself
+staying behind is harmless.
 """
 
 import hashlib
 import json
+import os
 import re
 import subprocess
+import time
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -28,6 +38,7 @@ ALPHA = 0.05  # the family-wise error rate every bar is set at; fixed, so it can
 HYPOTHESIS_ID = re.compile(r"H[0-9]+(\.[a-z0-9_-]+)*")  # H4, H4.longshot, H4.longshot.v2
 SPLITS = ("train", "validation")  # never "holdout": the holdout isn't searched on
 DONE = "done"
+LOCK_TIMEOUT = 30.0  # seconds to wait for another writer before giving up
 STARTED = "started"  # a start line with no finish line: the run was killed, or is still going
 
 
@@ -68,18 +79,42 @@ class _Chain:
         self.path = Path(path)
         self.error = error
 
+    @contextmanager
+    def locked(self):
+        """Hold the log's OS lock (on a side file) for a read, or a read-check-append. Not reentrant."""
+        lock = self.path.with_name(self.path.name + ".lock")
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        with open(lock, "a+b") as f:
+            deadline = time.monotonic() + LOCK_TIMEOUT
+            while not _try_lock(f):
+                if time.monotonic() > deadline:
+                    raise self.error(f"another process has held {lock} for over {LOCK_TIMEOUT:g}s")
+                time.sleep(0.005)
+            try:
+                yield
+            finally:
+                _unlock(f)
+
     def lines(self) -> list[str]:
         if not self.path.exists():
             return []
-        return [ln for ln in self.path.read_bytes().decode("utf-8").splitlines() if ln.strip()]
+        try:
+            text = self.path.read_bytes().decode("utf-8")
+        except UnicodeDecodeError as e:
+            raise self.error(f"{self.path} isn't UTF-8 ({e}); the log was edited or damaged") from e
+        return [ln for ln in text.splitlines() if ln.strip()]
 
     def checked(self) -> list[str]:
-        """The lines, after checking the hash chain."""
+        """The lines, after checking that each is a whole record and follows the one before it."""
         lines = self.lines()
         prev = ""
         for i, line in enumerate(lines):
-            rec = json.loads(line)
-            if rec.get("prev") != prev:
+            try:
+                rec = json.loads(line)
+            except ValueError as e:
+                raise self.error(f"{self.path}: line {i + 1} isn't a whole JSON record ({e}); a write was cut off "
+                                 "or the log was edited") from e
+            if not isinstance(rec, dict) or rec.get("prev") != prev:
                 raise self.error(f"{self.path}: line {i + 1} doesn't follow the line before it; the log was edited")
             prev = _hash(line)
         return lines
@@ -101,38 +136,43 @@ class TrialRegistry:
 
     def verify(self) -> int:
         """Check the hash chain. Returns the number of trials; raises RegistryError if any line was changed,
-        removed or reordered."""
-        return len(_merge(self._chain.checked()))
+        removed or reordered, or is cut off."""
+        with self._chain.locked():
+            return len(_merge(self._chain.checked()))
+
+    def head(self) -> str:
+        """The hash of the last line ("" for an empty log). Keep it somewhere else (a commit message, say): a log
+        whose newest lines were dropped, or that was rewritten with recomputed hashes, won't have it any more."""
+        with self._chain.locked():
+            lines = self._chain.checked()
+        return _hash(lines[-1]) if lines else ""
 
     def _new_trial(self, record: str, hypothesis: str, strategy: str, params: dict, split: str, fingerprint: str,
                    costs: dict, extra: dict) -> dict:
         family = family_of(hypothesis)
         if split not in SPLITS:
             raise RegistryError(f"split must be one of {SPLITS}, got {split!r}")
-        commit, dirty = git_state(Path(__file__).resolve().parent)  # the repo of the code that ran
-        lines = self._chain.checked()
-        split_sha = extra.get("split_sha")
-        for t in _merge(lines):
-            if t["family"] == family and t.get("split_sha") not in (None, split_sha):
-                raise RegistryError(f"{family} was run with split {t['split_sha'][:12]} ({t['trial_id']}), this run "
-                                    f"uses {str(split_sha)[:12]}: a family's split can't change after it has "
-                                    "searched")
-        rec = {
-            "record": record,
-            "trial_id": f"T{len(_merge(lines)) + 1:05d}",
-            "hypothesis": hypothesis,
-            "family": family,
-            "ts": _now(),
-            "git_commit": commit,
-            "git_dirty": dirty,
-            "strategy": strategy,
-            "params": params,
-            "split": split,
-            "fingerprint": fingerprint,
-            "costs": costs,
-            "log_path": str(self.path.resolve()),
-        } | extra
-        return self._chain.write(lines, rec)
+        with self._chain.locked():
+            lines = self._chain.checked()
+            trials = _merge(lines)
+            _check_split(trials, family, extra.get("split_sha"))
+            commit, dirty = git_state(Path(__file__).resolve().parent)  # the repo of the code that ran
+            rec = {
+                "record": record,
+                "trial_id": f"T{len(trials) + 1:05d}",
+                "hypothesis": hypothesis,
+                "family": family,
+                "ts": _now(),
+                "git_commit": commit,
+                "git_dirty": dirty,
+                "strategy": strategy,
+                "params": params,
+                "split": split,
+                "fingerprint": fingerprint,
+                "costs": costs,
+                "log_path": str(self.path.resolve()),
+            } | extra
+            return self._chain.write(lines, rec)
 
     def append(self, *, hypothesis: str, strategy: str, params: dict, split: str, fingerprint: str,
                costs: dict, n_bets: int, headline: dict) -> dict:
@@ -147,20 +187,23 @@ class TrialRegistry:
 
     def _finish(self, trial_id: str, *, status: str, n_bets: int | None = None, headline: dict | None = None) -> dict:
         """The harness's second line: how the trial ended (DONE with its numbers, or "raised: <type>")."""
-        lines = self._chain.checked()
-        trial = next((t for t in _merge(lines) if t["trial_id"] == trial_id), None)
-        if trial is None or trial["record"] != "start":
-            raise RegistryError(f"{trial_id} wasn't started by the harness")
-        if trial["status"] != STARTED:
-            raise RegistryError(f"{trial_id} already finished ({trial['status']})")
-        rec = {"record": "finish", "trial_id": trial_id, "ts": _now(), "status": status, "n_bets": n_bets,
-               "headline": headline}
-        return self._chain.write(lines, rec)
+        with self._chain.locked():
+            lines = self._chain.checked()
+            trial = next((t for t in _merge(lines) if t["trial_id"] == trial_id), None)
+            if trial is None or trial["record"] != "start":
+                raise RegistryError(f"{trial_id} wasn't started by the harness")
+            if trial["status"] != STARTED:
+                raise RegistryError(f"{trial_id} already finished ({trial['status']})")
+            rec = {"record": "finish", "trial_id": trial_id, "ts": _now(), "status": status, "n_bets": n_bets,
+                   "headline": headline}
+            return self._chain.write(lines, rec)
 
     def trials(self) -> list[dict]:
         """Every trial, oldest first, one dict each with a `status`: DONE, "raised: <type>", or STARTED for a run
-        that never finished (killed, or still running). Fresh copies; changing them changes nothing on disk."""
-        return _merge(self._chain.lines())
+        that never finished (killed, or still running). Raises RegistryError if the log was edited. Fresh copies;
+        changing them changes nothing on disk."""
+        with self._chain.locked():
+            return _merge(self._chain.checked())
 
     def counts(self) -> dict[str, int]:
         """Trials per hypothesis family, counting every trial that started."""
@@ -188,6 +231,41 @@ class TrialRegistry:
             return False
         n = sum(x["family"] == t["family"] for x in trials)
         return p <= significance_bar(n).p_max
+
+
+if os.name == "nt":
+    import msvcrt
+
+    def _try_lock(f) -> bool:
+        f.seek(0)
+        try:
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+        except OSError:
+            return False
+        return True
+
+    def _unlock(f) -> None:
+        f.seek(0)
+        msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+else:
+    import fcntl
+
+    def _try_lock(f) -> bool:
+        try:
+            fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return False
+        return True
+
+    def _unlock(f) -> None:
+        fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+
+
+def _check_split(trials: list[dict], family: str, split_sha: str | None) -> None:
+    for t in trials:
+        if t["family"] == family and t.get("split_sha") not in (None, split_sha):
+            raise RegistryError(f"{family} was run with split {t['split_sha'][:12]} ({t['trial_id']}), this run uses "
+                                f"{str(split_sha)[:12]}: a family's split can't change after it has searched")
 
 
 def _now() -> str:

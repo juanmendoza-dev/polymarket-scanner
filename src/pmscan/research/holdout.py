@@ -143,16 +143,17 @@ class SealedSplit:
         note = (self._unlock.read_text(encoding="utf-8", errors="replace").strip()
                 if self._unlock.exists() else None)
         allowed = bool(note)
-        lines = self._log.checked()
-        used_before = any(json.loads(ln).get("allowed") for ln in lines)
-        entry = {"ts": datetime.now(timezone.utc).isoformat(timespec="seconds"), "allowed": allowed}
-        if allowed:
-            entry["unlock_note"] = note[:200]
-            if used_before:
-                entry["flag"] = REUSED
-        elif note is not None:
-            entry["refused"] = "empty unlock note"
-        self._log.write(lines, entry)
+        with self._log.locked():
+            lines = self._log.checked()
+            used_before = any(json.loads(ln).get("allowed") for ln in lines)
+            entry = {"ts": datetime.now(timezone.utc).isoformat(timespec="seconds"), "allowed": allowed}
+            if allowed:
+                entry["unlock_note"] = note[:200]
+                if used_before:
+                    entry["flag"] = REUSED
+            elif note is not None:
+                entry["refused"] = "empty unlock note"
+            self._log.write(lines, entry)
         if note == "":
             raise HoldoutError(f"{self._unlock} is empty; the user writes in it why the holdout is being opened")
         if not allowed:
@@ -164,4 +165,5 @@ class SealedSplit:
     def access_log(self) -> list[dict]:
         """Every access so far, after checking the log's hash chain (HoldoutError if a line was edited, removed or
         reordered)."""
-        return [json.loads(ln) for ln in self._log.checked()]
+        with self._log.locked():
+            return [json.loads(ln) for ln in self._log.checked()]

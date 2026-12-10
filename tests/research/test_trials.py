@@ -1,6 +1,9 @@
+import hashlib
 import itertools
 import json
 import math
+import multiprocessing
+import os
 from pathlib import Path
 
 import pytest
@@ -9,6 +12,7 @@ from pmscan.research import holdout, trials
 from pmscan.research.trials import (
     RegistryError,
     TrialRegistry,
+    _try_lock,
     benjamini_hochberg,
     family_of,
     git_state,
@@ -49,7 +53,7 @@ def test_appending_never_changes_earlier_bytes(tmp_path):
 
 def test_the_only_public_writer_is_append():
     public = {n for n in dir(TrialRegistry) if not n.startswith("_")}
-    assert public == {"append", "trials", "counts", "count", "verify", "passes"}
+    assert public == {"append", "trials", "counts", "count", "verify", "passes", "head"}
 
 
 def test_returned_trials_are_copies(tmp_path):
@@ -202,3 +206,77 @@ def test_family_bar_uses_the_current_count(tmp_path):
     assert not reg.passes(nan_trial)
     with pytest.raises(RegistryError):
         reg.passes("T99999")
+
+
+# ---- several writers, and writers that die ----
+# The workers run in spawned processes, which import them from this module by name.
+
+def append_ten(path, start) -> None:
+    reg = TrialRegistry(path)
+    start.wait(60)  # all four begin together
+    for _ in range(10):
+        add(reg)
+
+
+def die_holding_the_lock(path, held, go) -> None:
+    lock = TrialRegistry(path)._chain.locked()
+    lock.__enter__()
+    held.set()
+    go.wait(60)
+    os._exit(1)  # no cleanup, no unlock: like a killed process
+
+
+def test_concurrent_appends_keep_the_chain(tmp_path):
+    path = tmp_path / "trials.jsonl"
+    ctx = multiprocessing.get_context("spawn")
+    start = ctx.Barrier(4)
+    procs = [ctx.Process(target=append_ten, args=(path, start), daemon=True) for _ in range(4)]
+    for p in procs:
+        p.start()
+    for p in procs:
+        p.join(120)
+    assert [p.exitcode for p in procs] == [0, 0, 0, 0]
+    reg = TrialRegistry(path)
+    assert len(path.read_bytes().splitlines()) == 40
+    assert reg.verify() == 40
+    assert [t["trial_id"] for t in reg.trials()] == [f"T{i:05d}" for i in range(1, 41)]
+
+
+def test_half_written_line_raises_registry_error(tmp_path):
+    path = tmp_path / "trials.jsonl"
+    reg = TrialRegistry(path)
+    add(reg)
+    with open(path, "ab") as f:
+        f.write(b'{"trial_id": "T0000')  # a write cut off by a crash
+    for call in (reg.verify, reg.trials, reg.head, lambda: add(reg)):
+        with pytest.raises(RegistryError, match="line 2"):
+            call()
+
+
+def test_head_is_the_last_line_hash(tmp_path):
+    path = tmp_path / "trials.jsonl"
+    reg = TrialRegistry(path)
+    assert reg.head() == ""
+    add(reg)
+    add(reg, hypothesis="H3")
+    last = path.read_bytes().splitlines()[-1]
+    assert reg.head() == hashlib.sha256(last).hexdigest()
+    assert add(reg)["prev"] == hashlib.sha256(last).hexdigest()
+
+
+def test_lock_is_released_when_a_writer_dies(tmp_path):
+    path = tmp_path / "trials.jsonl"
+    lock = tmp_path / "trials.jsonl.lock"
+    ctx = multiprocessing.get_context("spawn")
+    held, go = ctx.Event(), ctx.Event()
+    p = ctx.Process(target=die_holding_the_lock, args=(path, held, go), daemon=True)
+    p.start()
+    assert held.wait(60)
+    with open(lock, "a+b") as f:
+        holding = not _try_lock(f)  # the writer holds it
+    go.set()
+    assert holding
+    p.join(60)
+    assert p.exitcode == 1
+    assert lock.exists()  # the side file stays behind, and doesn't block
+    assert add(TrialRegistry(path))["trial_id"] == "T00001"
