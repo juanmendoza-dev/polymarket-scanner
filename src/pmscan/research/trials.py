@@ -156,6 +156,22 @@ class TrialRegistry:
         """Trials so far in this hypothesis's family."""
         return self.counts().get(family_of(hypothesis), 0)
 
+    def passes(self, trial_id: str) -> bool:
+        """Whether a trial passes the bar its family is at now: Bonferroni at ALPHA over every trial the family has
+        started so far, this one and later ones included. The bar printed when a trial ran used the count at that
+        time; a family's best is judged by this one. A trial that didn't finish, has no p-value, or whose placebo
+        was flagged doesn't pass."""
+        trials = self.trials()
+        t = next((x for x in trials if x["trial_id"] == trial_id), None)
+        if t is None:
+            raise RegistryError(f"{self.path} has no trial {trial_id}")
+        headline = t.get("headline") or {}
+        p = headline.get("p_value")
+        if t["status"] != DONE or not _is_p(p) or headline.get("placebo_problem"):
+            return False
+        n = sum(x["family"] == t["family"] for x in trials)
+        return p <= significance_bar(n).p_max
+
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")

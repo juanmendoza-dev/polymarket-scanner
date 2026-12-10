@@ -49,7 +49,7 @@ def test_appending_never_changes_earlier_bytes(tmp_path):
 
 def test_the_only_public_writer_is_append():
     public = {n for n in dir(TrialRegistry) if not n.startswith("_")}
-    assert public == {"append", "trials", "counts", "count", "verify"}
+    assert public == {"append", "trials", "counts", "count", "verify", "passes"}
 
 
 def test_returned_trials_are_copies(tmp_path):
@@ -187,3 +187,18 @@ def test_default_paths_do_not_depend_on_cwd(tmp_path, monkeypatch):
     for got, want in expected.items():
         assert got.is_absolute() and got == want
     assert list(tmp_path.iterdir()) == []  # nothing was written here
+
+
+def test_family_bar_uses_the_current_count(tmp_path):
+    reg = TrialRegistry(tmp_path / "trials.jsonl")
+    first = add(reg, hypothesis="H4.a", headline={"p_value": 0.03})["trial_id"]
+    assert reg.passes(first)  # 0.03 <= 0.05 / 1
+    add(reg, hypothesis="H5", headline={"p_value": 0.9})
+    assert reg.passes(first)  # another family doesn't move H4's bar
+    add(reg, hypothesis="H4.b", headline={"p_value": 0.5})
+    assert not reg.passes(first)  # now judged at 0.05 / 2
+    assert reg.trials()[0]["headline"]["p_value"] == 0.03  # the logged line is unchanged
+    nan_trial = add(reg, hypothesis="H6", headline={"p_value": NAN})["trial_id"]
+    assert not reg.passes(nan_trial)
+    with pytest.raises(RegistryError):
+        reg.passes("T99999")
