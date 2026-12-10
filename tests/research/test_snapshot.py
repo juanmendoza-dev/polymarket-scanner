@@ -158,6 +158,8 @@ def test_dataset_refuses_duplicates():
         Dataset([a, b, Market("a", date(2026, 6, 3), T)], [], [], [])
     with pytest.raises(ValueError, match="only one outcome"):
         Dataset([a], [], [], [Outcome("a", T, True), Outcome("a", T + TICK, False)])
-    for rows in ([Quote(T, "zzz", 0.4)], [], []), ([], [Signal(T, "zzz", "f", 1.0)], []), ([], [], [Outcome("zzz", T, True)]):
+    unknown = [([Quote(T, "zzz", 0.4)], [], []), ([], [Signal(T, "zzz", "f", 1.0)], []),
+               ([], [], [Outcome("zzz", T, True)])]
+    for rows in unknown:
         with pytest.raises(ValueError, match="isn't one of the markets"):
             Dataset([a, b], *rows)

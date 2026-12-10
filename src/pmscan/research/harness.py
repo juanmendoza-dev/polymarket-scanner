@@ -229,7 +229,8 @@ class Report:
         elif first is not None and first <= 0:
             be = "none: zero or negative even with no added cost"
         else:
-            be = f"none: still positive at {self.curve[-1]['added'] * 100:.0f}c" if last is not None else "n/a (no bets)"
+            be = (f"none: still positive at {self.curve[-1]['added'] * 100:.0f}c" if last is not None
+                  else "n/a (no bets)")
         placebo = (f"{self.placebo_bets} bets, {usd(self.placebo_profit_per_bet)} per bet" if self.placebo_informative
                    else "not informative: the placebo made exactly the same bets (the strategy reads no signals, or "
                         "shuffling them changed nothing)")
@@ -297,8 +298,8 @@ def run(strategy: Strategy, data: Dataset, *, hypothesis: str, split: str, seale
     name = getattr(strategy, "name", None) or getattr(strategy, "__name__", None) or type(strategy).__name__
     blob = pickled(strategy) if isolate else None  # refused before the trial starts: it never ran
 
-    # The trial counts from here (the registry refuses it first if the family ran on another split), before the strategy sees anything: a run that raises, is interrupted or is killed
-    # still counts toward its family.
+    # The trial counts from here, before the strategy sees anything (the registry refuses it first if the family ran
+    # on another split): a run that raises, is interrupted or is killed still counts toward its family.
     trial = registry._start(
         hypothesis=hypothesis, strategy=name, params=dict(getattr(strategy, "params", {}) or {}), split=split,
         fingerprint=fingerprint(visible), costs={"added": costs.added, "fee_rate": costs.fee_rate},
@@ -356,9 +357,9 @@ def _evaluate(strategy: Strategy, blob: bytes | None, visible: Dataset, bettable
         n_bets=len(bets), staked=headline["staked"], profit=headline["profit"], profit_per_bet=per_bet,
         range_dates=r_dates, range_weeks=r_weeks, n_weeks=n_weeks, p_value=p, bar=bar, placebo_bets=len(placebo_bets),
         placebo_profit_per_bet=headline["placebo_profit_per_bet"], placebo_informative=headline["placebo_informative"],
-        placebo_problem=headline["placebo_problem"], isolated=blob is not None, log_path=trial["log_path"],
-        split_path=trial["split_path"],
-        unsettled=headline["unsettled"], stale=real.stale, never_open=headline["never_open"], max_quote_age=max_quote_age,
-        quote_age_min=(headline["quote_age_median_min"], headline["quote_age_max_min"]), curve=curve, break_even=headline["break_even"], n_trials=n_trials,
-        headline=headline, bets=bets,
+        placebo_problem=headline["placebo_problem"], unsettled=headline["unsettled"], stale=real.stale,
+        never_open=headline["never_open"], max_quote_age=max_quote_age,
+        quote_age_min=(headline["quote_age_median_min"], headline["quote_age_max_min"]), curve=curve,
+        break_even=headline["break_even"], n_trials=n_trials, isolated=blob is not None, log_path=trial["log_path"],
+        split_path=trial["split_path"], headline=headline, bets=bets,
     )

@@ -72,7 +72,7 @@ class Pass:
 
 
 def decide(strategy: Strategy, data: Dataset, bettable: frozenset[str], costs: Costs,
-            max_quote_age: timedelta) -> Pass:
+           max_quote_age: timedelta) -> Pass:
     """Ask the strategy at every decision time and commit its orders. Outcomes aren't touched here. The caller
     hands in a fresh copy of the strategy for every pass."""
     times = sorted({m.decide_at for m in data.markets if m.market_id in bettable})
