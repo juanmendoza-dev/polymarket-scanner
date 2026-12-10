@@ -23,7 +23,7 @@ Legend: `[x]` done, `[~]` in progress, `[ ]` not started, `[?]` unknown (needs c
 3. [ ] Tag `harness-v1`, run `pmscan backtest` once.
 4. [ ] Approve or change the proposed kill criteria for H2-H6 in `docs/hypotheses.md`.
 5. [ ] Clean up: delete remote branches `research-harness-work` and `automation-track-work` (merged / empty); on the PC run `gwt drop research-harness`.
-6. [ ] Agent 1: blind review of the research harness (prompt pasted by hand, not kept in the repo), then Agent 2 fixes. Roles in `docs/handoff/agents.md`.
+6. [~] Agent 1: blind review of the research harness. Prompt written (`docs/handoff/agent1-prompt.md`), waiting for the user to paste it into a fresh Opus session; then Agent 2 fixes. Roles in `docs/handoff/agents.md`.
 7. [ ] Later: fix the holdout split with `fix_split` before the H4 calibration study; second scan at a clearly different hour.
 
 ## Blocked / waiting
@@ -186,6 +186,7 @@ Legend: `[x]` done, `[~]` in progress, `[ ]` not started, `[?]` unknown (needs c
 | 2026-12-09 | Mac | Agent 1 review 04 (R1-R9, fix first for test reasons); Agent 2 fixed R1, R2, R4, R5, R6, R8 (312 tests). Mutation check: only the intended changes; frozen files and golden JSON unchanged. No cache on the Mac, so datacheck and R3 wait for the PC |
 | 2026-12-09 | PC | Research docs and research-harness skeleton built on branch `research-harness-work` (366 tests, mutation check all caught) |
 | 2026-12-10 | Mac | Merged `research-harness-work` into main (`--no-ff`), 366 tests green. `automation-track-work` had nothing ahead. Still blind |
+| 2026-12-10 | Mac | Agent 0 wrote the Agent 1 prompt for the research harness review (`docs/handoff/agent1-prompt.md`). Still blind |
 | 2026-12-09 | PC | Blind prep session: pytest green on Windows (312). Cache started at 9,953 forecast files; download finished (2,013 calls, exit 0). datacheck run, numbers under Phase 3. Second scan finished. No backtest, verdict not seen |
 
 ## How to keep this useful
