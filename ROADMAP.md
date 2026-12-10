@@ -72,7 +72,7 @@ Legend: `[x]` done, `[~]` in progress, `[ ]` not started, `[?]` unknown (needs c
 
 ---
 
-## Phase 0: Eligibility
+## Phase 0: polymarket or polymarket us
 
 - [ ] Confirm which venue you can legally trade on (polymarket.com bars US-located traders; Polymarket US is separate).
 - [ ] List which daily-temperature cities that venue offers (reported for Polymarket US: Austin, Chicago, Los Angeles, Miami, New York, Philadelphia, San Francisco, Seattle; unconfirmed).
@@ -92,7 +92,7 @@ Legend: `[x]` done, `[~]` in progress, `[ ]` not started, `[?]` unknown (needs c
 - [x] Any fixes from that review, by Agent 2: `docs/handoff/05-implementation-summary.md`.
 - [x] `uv run pytest` green on the PC (Windows): 312 passed, 2026-12-09.
 
-## Phase 3: Weather edge test, verdict
+## Phase 3: test strat - does it work??? (backtesting)
 
 - [x] Forecast cache complete on the PC: 11,837 city-days, 11,819 ok, 18 with no run at source, 0 failed (2,013 calls on 2026-12-09). All price files cached.
 - [x] `pmscan datacheck` run on the PC (2026-12-09). Full report: `data/datacheck.md` on the PC.
