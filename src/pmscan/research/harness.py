@@ -9,7 +9,8 @@ What `run` does, in order:
 3. Only after every decision is made, settles the fills against the outcomes.
 4. Reports profit per bet, a date-clustered and a week-block bootstrap range (the weather package's), a placebo
    with the signals shuffled within each date, a break-even added cost curve, and the trial count.
-5. Appends the trial to the registry. There is no way to run without logging.
+5. Logs the trial: a start line before the strategy sees any data, and a finish line with the result, or with the
+   exception that ended the run. There is no way to run without logging, and a run that fails still counts.
 """
 
 import copy
@@ -25,7 +26,7 @@ from scipy.stats import norm
 
 from pmscan.research.holdout import SealedSplit
 from pmscan.research.strategy import Costs, Dataset, Order, OrderError, Strategy, View
-from pmscan.research.trials import Bar, TrialRegistry, significance_bar
+from pmscan.research.trials import DONE, Bar, TrialRegistry, significance_bar
 from pmscan.weather.diagnostics import CURVE_COSTS, break_even
 from pmscan.weather.rule import cost_per_share, settle
 from pmscan.weather.summary import block_bootstrap_range, bootstrap_range
@@ -167,6 +168,7 @@ class Report:
     curve: list[dict]
     break_even: float | None
     n_trials: int
+    headline: dict = field(repr=False)  # what the trial log holds for this run
     bets: list[dict] = field(repr=False)
 
     @property
@@ -222,7 +224,25 @@ def run(strategy: Strategy, data: Dataset, *, hypothesis: str, split: str, seale
         raise ValueError(f"split must be 'train' or 'validation', got {split!r}; the holdout isn't searched on")
     visible = data.restrict(visible_days)
     bettable = frozenset(m.market_id for m in visible.markets if m.day in bet_days)
+    name = getattr(strategy, "name", None) or getattr(strategy, "__name__", None) or type(strategy).__name__
 
+    # The trial counts from here, before the strategy sees anything: a run that raises, is interrupted or is killed
+    # still counts toward its family.
+    trial = registry._start(
+        hypothesis=hypothesis, strategy=name, params=dict(getattr(strategy, "params", {}) or {}), split=split,
+        fingerprint=fingerprint(visible), costs={"added": costs.added, "fee_rate": costs.fee_rate},
+    )
+    try:
+        report = _evaluate(strategy, visible, bettable, costs, trial, registry, name, alpha)
+    except BaseException as e:
+        registry._finish(trial["trial_id"], status=f"raised: {type(e).__name__}")
+        raise
+    registry._finish(trial["trial_id"], status=DONE, n_bets=report.n_bets, headline=report.headline)
+    return report
+
+
+def _evaluate(strategy: Strategy, visible: Dataset, bettable: frozenset[str], costs: Costs, trial: dict,
+              registry: TrialRegistry, name: str, alpha: float) -> Report:
     fills, reads = _decide(strategy, visible, bettable, costs)
     bets = _settle(fills, visible, costs)
     placebo_fills, _ = _decide(strategy, shuffle_signals(visible), bettable, costs)
@@ -233,9 +253,8 @@ def run(strategy: Strategy, data: Dataset, *, hypothesis: str, split: str, seale
     r_weeks = block_bootstrap_range(bets)
     p = one_sided_p(per_bet, *r_weeks)
     curve = cost_curve(fills, visible, costs.fee_rate)
-    n_trials = registry.count(hypothesis) + 1
+    n_trials = registry.count(trial["hypothesis"])  # this trial included
     bar = significance_bar(n_trials, alpha)
-    name = getattr(strategy, "name", None) or getattr(strategy, "__name__", None) or type(strategy).__name__
     headline = {
         "profit": sum(b["profit"] for b in bets),
         "profit_per_bet": per_bet,
@@ -248,15 +267,11 @@ def run(strategy: Strategy, data: Dataset, *, hypothesis: str, split: str, seale
         "unsettled": len(fills) - len(bets),
         "break_even": break_even(curve),
     }
-    trial = registry.append(
-        hypothesis=hypothesis, strategy=name, params=dict(getattr(strategy, "params", {}) or {}), split=split,
-        fingerprint=fingerprint(visible), costs={"added": costs.added, "fee_rate": costs.fee_rate},
-        n_bets=len(bets), headline=headline,
-    )
     return Report(
-        trial_id=trial["trial_id"], hypothesis=hypothesis, strategy=name, split=split, n_bets=len(bets),
-        staked=sum(b["size"] for b in bets), profit=headline["profit"], profit_per_bet=per_bet,
+        trial_id=trial["trial_id"], hypothesis=trial["hypothesis"], strategy=name, split=trial["split"],
+        n_bets=len(bets), staked=sum(b["size"] for b in bets), profit=headline["profit"], profit_per_bet=per_bet,
         range_dates=r_dates, range_weeks=r_weeks, p_value=p, bar=bar, placebo_bets=len(placebo_bets),
-        placebo_profit_per_bet=headline["placebo_profit_per_bet"], placebo_informative=reads > 0, unsettled=headline["unsettled"], curve=curve,
-        break_even=headline["break_even"], n_trials=n_trials, bets=bets,
+        placebo_profit_per_bet=headline["placebo_profit_per_bet"], placebo_informative=reads > 0,
+        unsettled=headline["unsettled"], curve=curve, break_even=headline["break_even"], n_trials=n_trials,
+        headline=headline, bets=bets,
     )

@@ -1,10 +1,13 @@
 """The trial registry: every run of a strategy against data, kept in an append-only JSONL file.
 
 Testing many variants on the same data guarantees some look good by luck. The registry makes the number of tries
-visible, so the significance bar can rise with it. The only way to write through this API is `append`. Each line
-carries the hash of the line before it, so editing, deleting or reordering earlier lines (by hand or by another tool)
-is detected and the next append refuses to run. Changing or dropping the newest lines can't be seen from the file
-alone; keeping a copy of the log (or committing its last line's hash) somewhere else is what covers that.
+visible, so the significance bar can rise with it. The public way to write is `append`, one complete trial per line.
+The harness writes a trial in two lines instead: a "start" line before the strategy sees any data, which counts toward
+the family from then on, and a "finish" line with the result or the exception that ended the run. A run that is
+killed leaves only its start line, and still counts. Each line carries the hash of the line before it, so editing,
+deleting or reordering earlier lines (by hand or by another tool) is detected and the next append refuses to run.
+Changing or dropping the newest lines can't be seen from the file alone; keeping a copy of the log (or committing its
+last line's hash) somewhere else is what covers that.
 """
 
 import hashlib
@@ -18,6 +21,8 @@ from scipy.stats import norm
 
 DEFAULT_PATH = Path("data/research/trials.jsonl")
 SPLITS = ("train", "validation")  # never "holdout": the holdout isn't searched on
+DONE = "done"
+STARTED = "started"  # a start line with no finish line: the run was killed, or is still going
 
 
 class RegistryError(Exception):
@@ -54,30 +59,42 @@ class TrialRegistry:
             return []
         return [ln for ln in self.path.read_bytes().decode("utf-8").splitlines() if ln.strip()]
 
-    def verify(self) -> int:
-        """Check the hash chain. Returns the number of trials; raises RegistryError if any line was changed,
-        removed or reordered."""
+    def _checked(self) -> list[str]:
+        """The lines, after checking the hash chain."""
+        lines = self._lines()
         prev = ""
-        for i, line in enumerate(self._lines()):
+        for i, line in enumerate(lines):
             rec = json.loads(line)
             if rec.get("prev") != prev:
                 raise RegistryError(f"{self.path}: line {i + 1} doesn't follow the line before it; the log was edited")
             prev = _hash(line)
-        return len(self._lines())
+        return lines
 
-    def append(self, *, hypothesis: str, strategy: str, params: dict, split: str, fingerprint: str,
-               costs: dict, n_bets: int, headline: dict) -> dict:
-        """Add one trial and return it as written."""
+    def verify(self) -> int:
+        """Check the hash chain. Returns the number of trials; raises RegistryError if any line was changed,
+        removed or reordered."""
+        return len(_merge(self._checked()))
+
+    def _write(self, lines: list[str], rec: dict) -> dict:
+        rec["prev"] = _hash(lines[-1]) if lines else ""
+        line = json.dumps(rec, sort_keys=True, default=str)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with open(self.path, "ab") as f:
+            f.write((line + "\n").encode("utf-8"))
+        return json.loads(line)
+
+    def _new_trial(self, record: str, hypothesis: str, strategy: str, params: dict, split: str, fingerprint: str,
+                   costs: dict, extra: dict) -> dict:
         if split not in SPLITS:
             raise RegistryError(f"split must be one of {SPLITS}, got {split!r}")
-        n = self.verify()
-        lines = self._lines()
         commit, dirty = git_state(Path(__file__).resolve().parent)  # the repo of the code that ran
+        lines = self._checked()
         rec = {
-            "trial_id": f"T{n + 1:05d}",
+            "record": record,
+            "trial_id": f"T{len(_merge(lines)) + 1:05d}",
             "hypothesis": hypothesis,
             "family": family_of(hypothesis),
-            "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "ts": _now(),
             "git_commit": commit,
             "git_dirty": dirty,
             "strategy": strategy,
@@ -85,22 +102,39 @@ class TrialRegistry:
             "split": split,
             "fingerprint": fingerprint,
             "costs": costs,
-            "n_bets": n_bets,
-            "headline": headline,
-            "prev": _hash(lines[-1]) if lines else "",
-        }
-        line = json.dumps(rec, sort_keys=True, default=str)
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        with open(self.path, "ab") as f:
-            f.write((line + "\n").encode("utf-8"))
-        return json.loads(line)
+        } | extra
+        return self._write(lines, rec)
+
+    def append(self, *, hypothesis: str, strategy: str, params: dict, split: str, fingerprint: str,
+               costs: dict, n_bets: int, headline: dict) -> dict:
+        """Add one complete trial in one line and return it as written."""
+        extra = {"status": DONE, "n_bets": n_bets, "headline": headline}
+        return self._new_trial("trial", hypothesis, strategy, params, split, fingerprint, costs, extra)
+
+    def _start(self, *, hypothesis: str, strategy: str, params: dict, split: str, fingerprint: str, costs: dict,
+               **extra) -> dict:
+        """The harness's first line for a trial, written before the strategy sees any data. It counts from now."""
+        return self._new_trial("start", hypothesis, strategy, params, split, fingerprint, costs, extra)
+
+    def _finish(self, trial_id: str, *, status: str, n_bets: int | None = None, headline: dict | None = None) -> dict:
+        """The harness's second line: how the trial ended (DONE with its numbers, or "raised: <type>")."""
+        lines = self._checked()
+        trial = next((t for t in _merge(lines) if t["trial_id"] == trial_id), None)
+        if trial is None or trial["record"] != "start":
+            raise RegistryError(f"{trial_id} wasn't started by the harness")
+        if trial["status"] != STARTED:
+            raise RegistryError(f"{trial_id} already finished ({trial['status']})")
+        rec = {"record": "finish", "trial_id": trial_id, "ts": _now(), "status": status, "n_bets": n_bets,
+               "headline": headline}
+        return self._write(lines, rec)
 
     def trials(self) -> list[dict]:
-        """Every trial, oldest first (fresh copies; changing them changes nothing on disk)."""
-        return [json.loads(ln) for ln in self._lines()]
+        """Every trial, oldest first, one dict each with a `status`: DONE, "raised: <type>", or STARTED for a run
+        that never finished (killed, or still running). Fresh copies; changing them changes nothing on disk."""
+        return _merge(self._lines())
 
     def counts(self) -> dict[str, int]:
-        """Trials per hypothesis family."""
+        """Trials per hypothesis family, counting every trial that started."""
         out: dict[str, int] = {}
         for t in self.trials():
             out[t["family"]] = out.get(t["family"], 0) + 1
@@ -109,6 +143,28 @@ class TrialRegistry:
     def count(self, hypothesis: str) -> int:
         """Trials so far in this hypothesis's family."""
         return self.counts().get(family_of(hypothesis), 0)
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _merge(lines: list[str]) -> list[dict]:
+    """One dict per trial: a one-line trial as written, or a start line with its finish line's fields on top."""
+    trials: dict[str, dict] = {}
+    for line in lines:
+        rec = json.loads(line)
+        kind = rec.get("record", "trial")
+        if kind == "finish":
+            t = trials.get(rec["trial_id"])
+            if t is not None:
+                t.update(status=rec["status"], n_bets=rec["n_bets"], headline=rec["headline"],
+                         finished_ts=rec["ts"])
+        elif kind == "start":
+            trials[rec["trial_id"]] = rec | {"status": STARTED}
+        else:
+            trials[rec["trial_id"]] = rec
+    return list(trials.values())
 
 
 @dataclass(frozen=True)

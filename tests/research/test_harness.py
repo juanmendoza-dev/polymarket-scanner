@@ -83,7 +83,7 @@ def test_reading_the_future_raises(lab, edge_world):
 
     with pytest.raises(LookaheadError):
         run(peeker, edge_world, hypothesis="H0.synthetic", split="train", **lab)
-    assert lab["registry"].trials() == []
+    assert [t["status"] for t in lab["registry"].trials()] == ["raised: LookaheadError"]
 
 
 def test_reading_an_outcome_before_commit_raises(lab, edge_world):
@@ -281,3 +281,41 @@ def test_orders_on_markets_that_never_resolve_are_counted(lab, edge_world):
     assert r.unsettled == len(void) == 30
     assert r.n_bets == 80 * 30 - 30
     assert lab["registry"].trials()[0]["headline"]["unsettled"] == 30
+
+
+# ---- every run is counted, however it ends ----
+
+class GivesUpWhenLosing:
+    """Bets, then raises at a later decision: the kind of run a strategy (or a person at Ctrl-C) would like to
+    drop from the count."""
+
+    name = "gives_up"
+
+    def __init__(self, error: type[BaseException]):
+        self.error = error
+        self.decisions = 0
+
+    def __call__(self, view):
+        self.decisions += 1
+        if self.decisions == 10:
+            raise self.error("losing, stop")
+        return buy_every_yes(view)
+
+
+def test_raising_run_is_counted(lab, edge_world):
+    reg = lab["registry"]
+    with pytest.raises(ValueError, match="losing"):
+        run(GivesUpWhenLosing(ValueError), edge_world, hypothesis="H0.synthetic", split="train", **lab)
+    assert reg.count("H0") == 1
+    [t] = reg.trials()
+    assert t["status"] == "raised: ValueError" and t["strategy"] == "gives_up"
+    r = run(SignalEdge(), edge_world, hypothesis="H0.synthetic", split="train", **lab)
+    assert r.n_trials == 2 and r.trial_id == "T00002"
+
+
+def test_interrupted_run_is_counted(lab, edge_world):
+    reg = lab["registry"]
+    with pytest.raises(KeyboardInterrupt):
+        run(GivesUpWhenLosing(KeyboardInterrupt), edge_world, hypothesis="H0.synthetic", split="train", **lab)
+    assert reg.count("H0") == 1
+    assert [t["status"] for t in reg.trials()] == ["raised: KeyboardInterrupt"]
