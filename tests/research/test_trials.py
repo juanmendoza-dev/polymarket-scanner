@@ -1,4 +1,6 @@
+import itertools
 import json
+import math
 
 import pytest
 
@@ -131,3 +133,28 @@ def test_newest_line_edits_are_not_detectable(tmp_path):
     lines[-1] = json.dumps(rec, sort_keys=True)
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     assert reg.verify() == 2
+
+
+NAN = math.nan
+
+
+def test_bh_never_passes_nan():
+    # Review 07's table: NaN never passes, ranks last and stays in m = 3 (bars .0167, .0333, .05).
+    assert benjamini_hochberg([NAN, 0.001, 0.002], 0.05) == [False, True, True]
+    assert benjamini_hochberg([0.001, NAN, 0.002], 0.05) == [True, False, True]
+    assert benjamini_hochberg([0.04, NAN, 0.001], 0.05) == [False, False, True]
+    assert benjamini_hochberg([0.001, 0.002, NAN], 0.05) == [True, True, False]
+    assert benjamini_hochberg([-0.1, 1.5, 0.001], 0.05) == [False, False, True]
+
+
+def test_bh_does_not_depend_on_input_order():
+    # m = 5, bars .01 .02 .03 .04 .05: .001 and .02 pass (.02 at equality), .04 and .3 don't, NaN never does.
+    expected = {0.001: True, 0.02: True, 0.04: False, 0.3: False}
+    for perm in itertools.permutations([NAN, 0.001, 0.02, 0.04, 0.3]):
+        got = benjamini_hochberg(list(perm), 0.05)
+        assert got == [False if math.isnan(p) else expected[p] for p in perm], perm
+
+
+def test_bh_passes_at_equality():
+    assert benjamini_hochberg([0.05], 0.05) == [True]
+    assert benjamini_hochberg([0.0501], 0.05) == [False]

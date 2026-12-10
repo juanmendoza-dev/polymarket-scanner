@@ -192,14 +192,22 @@ def benjamini_hochberg(pvalues: list[float], q: float = 0.05) -> list[bool]:
 
     Controls the expected share of false passes among all passes at q when the tests are independent or positively
     dependent (for example overlapping cells of one calibration study). It doesn't hold under arbitrary negative
-    dependence. Fits a study of many cells better than Bonferroni, which guards against even one false pass."""
+    dependence. Fits a study of many cells better than Bonferroni, which guards against even one false pass.
+
+    A p-value that is NaN (a cell with no bets) or outside [0, 1] never passes. It's ranked last and still counts in
+    m: every pre-registered cell is a test, whether or not it produced a number."""
     m = len(pvalues)
-    order = sorted(range(m), key=lambda i: pvalues[i])
+    valid = [_is_p(p) for p in pvalues]
+    order = sorted(range(m), key=lambda i: (not valid[i], pvalues[i] if valid[i] else 0.0, i))
     k = 0
     for rank, i in enumerate(order, start=1):
-        if pvalues[i] <= rank / m * q:
+        if valid[i] and pvalues[i] <= rank / m * q:
             k = rank
     passed = [False] * m
     for i in order[:k]:
         passed[i] = True
     return passed
+
+
+def _is_p(p) -> bool:
+    return isinstance(p, (int, float)) and not isinstance(p, bool) and 0.0 <= p <= 1.0  # False for NaN
