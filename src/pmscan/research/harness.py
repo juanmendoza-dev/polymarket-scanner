@@ -14,7 +14,6 @@ What `run` does, in order:
    exception that ended the run. There is no way to run without logging, and a run that fails still counts.
 """
 
-import copy
 import hashlib
 import json
 import math
@@ -27,14 +26,14 @@ from datetime import datetime, timedelta
 from scipy.stats import norm
 
 from pmscan.research.holdout import SealedSplit
-from pmscan.research.strategy import Costs, Dataset, Order, OrderError, Strategy, View
+from pmscan.research.passes import Fill, Pass, pickled, run_passes
+from pmscan.research.strategy import Costs, Dataset, Strategy
 from pmscan.research.trials import DONE, Bar, TrialRegistry, significance_bar
 from pmscan.weather.diagnostics import CURVE_COSTS, break_even
 from pmscan.weather.rule import cost_per_share, settle
 from pmscan.weather.summary import block_bootstrap_range, bootstrap_range
 
 PLACEBO_SEED = 0
-SIDES = ("yes", "no")
 MAX_QUOTE_AGE = timedelta(minutes=90)  # an order whose latest quote is older than this isn't filled
 
 
@@ -70,67 +69,14 @@ def shuffle_signals(data: Dataset, seed: int = PLACEBO_SEED) -> Dataset:
     return Dataset(data.markets, data.quotes, out, data.outcomes)
 
 
-@dataclass(frozen=True)
-class Fill:
-    """A committed order, copied into plain values when it was made. Settlement reads only this, never the
-    strategy's Order object, which the strategy still holds and could change."""
-
-    market_id: str
-    side: str
-    size: float  # dollars staked
-    t: datetime  # the decision time
-    mid: float  # mid of the side bought
-    quote_age_min: float
-
-
-def _fill(order: Order, view: View, open_ids: set[str], max_quote_age: timedelta) -> Fill | None:
-    """The fill for one order, or None if its latest quote is older than max_quote_age (stale: not filled)."""
-    if type(order) is not Order:
-        raise OrderError(f"a strategy must return Order objects, got {type(order).__name__}")
-    market_id, side, size = order.market_id, order.side, order.size  # read once, here
-    if type(market_id) is not str or market_id not in open_ids:
-        raise OrderError(f"{market_id!r} isn't open for betting at {view.t} in this split")
-    if type(side) is not str or side not in SIDES:
-        raise OrderError(f"side must be one of {SIDES}, got {side!r}")
-    if isinstance(size, bool) or not isinstance(size, (int, float)) or not (math.isfinite(size) and size > 0):
-        raise OrderError(f"size must be a finite number of dollars above 0, got {size!r}")
-    q = view.quote(market_id)
-    if q is None:
-        raise OrderError(f"{market_id} has no quote at or before {view.t}")
-    age = view.t - q.ts
-    if age > max_quote_age:
-        return None
-    mid = q.mid if side == "yes" else 1 - q.mid
-    return Fill(market_id, side, float(size), view.t, mid, age.total_seconds() / 60)
-
-
-@dataclass(frozen=True)
-class Pass:
-    """What one pass over the decision times produced."""
-
-    fills: list[Fill]
-    reads: int  # how often the strategy read signals
-    stale: int  # orders not filled because their latest quote was older than max_quote_age
-
-
-def _decide(strategy: Strategy, data: Dataset, bettable: frozenset[str], costs: Costs,
-            max_quote_age: timedelta) -> Pass:
-    """Ask the strategy at every decision time and commit its orders. Outcomes aren't touched here."""
-    strategy = copy.deepcopy(strategy)  # a stateful strategy starts fresh in every pass (real, placebo)
-    times = sorted({m.decide_at for m in data.markets if m.market_id in bettable})
-    fills, reads, stale = [], 0, 0
-    for t in times:
-        view = View(data, t, costs, bettable)
-        orders = list(strategy(view) or ())
-        open_ids = {m.market_id for m in view.open_markets()}
-        for o in orders:
-            f = _fill(o, view, open_ids, max_quote_age)
-            if f is None:
-                stale += 1
-            else:
-                fills.append(f)
-        reads += view.signal_reads
-    return Pass(fills, reads, stale)
+def _placebo_problem(real: Pass, placebo: Pass) -> str | None:
+    """Why the placebo can't be trusted, or None. Both mean state carried from one pass to the other (or the
+    strategy isn't deterministic)."""
+    if real.fills and not placebo.fills:
+        return "broken: the placebo made no bets while the real pass did"
+    if real.reads == 0 and placebo.fills != real.fills:
+        return "broken: the strategy read no signals, yet the placebo's bets differ from the real ones"
+    return None
 
 
 def _settle(fills: list[Fill], data: Dataset, costs: Costs) -> list[dict]:
@@ -193,6 +139,7 @@ class Report:
     placebo_bets: int
     placebo_profit_per_bet: float | None
     placebo_informative: bool
+    placebo_problem: str | None  # set when the placebo can't be trusted; the run then doesn't pass the bar
     unsettled: int  # committed orders whose market never resolved; not in n_bets
     stale: int  # orders not filled: the latest quote was older than max_quote_age; not in n_bets
     max_quote_age: timedelta
@@ -200,12 +147,13 @@ class Report:
     curve: list[dict]
     break_even: float | None
     n_trials: int
+    isolated: bool  # each pass ran in a fresh interpreter
     headline: dict = field(repr=False)  # what the trial log holds for this run
     bets: list[dict] = field(repr=False)
 
     @property
     def passes_bar(self) -> bool:
-        return not math.isnan(self.p_value) and self.p_value <= self.bar.p_max
+        return not math.isnan(self.p_value) and self.p_value <= self.bar.p_max and self.placebo_problem is None
 
     def lines(self) -> list[str]:
         def usd(x):
@@ -225,6 +173,10 @@ class Report:
             be = f"none: still positive at {self.curve[-1]['added'] * 100:.0f}c" if last else "n/a (no bets)"
         placebo = (f"{self.placebo_bets} bets, {usd(self.placebo_profit_per_bet)} per bet" if self.placebo_informative
                    else "not informative: the strategy read no signals, so the placebo is the same run")
+        if self.placebo_problem:
+            placebo = f"**{self.placebo_problem}** ({self.placebo_bets} bets)"
+        isolation = ("isolated: true (each pass ran in a fresh interpreter)" if self.isolated else
+                     "isolated: false (both passes ran in this process; module or class state can carry over)")
         return [
             f"# Trial {self.trial_id}: {self.strategy} on {self.split} ({self.hypothesis})",
             "",
@@ -242,6 +194,7 @@ class Report:
             f"({'passes' if self.passes_bar else 'does not pass'}) |",
             f"| placebo (signals shuffled within date) | {placebo} |",
             f"| break-even added cost (same picks) | {be} |",
+            f"| isolation | {isolation} |",
             "",
             "A placebo that makes money means the harness or the data is manufacturing profit. A result that "
             "doesn't pass the bar is what luck across this many trials would produce.",
@@ -250,10 +203,14 @@ class Report:
 
 def run(strategy: Strategy, data: Dataset, *, hypothesis: str, split: str, sealed: SealedSplit,
         registry: TrialRegistry, costs: Costs = Costs(), max_quote_age: timedelta = MAX_QUOTE_AGE,
-        alpha: float = 0.05) -> Report:
+        alpha: float = 0.05, isolate: bool = True) -> Report:
     """Run one trial. `split` is "train" or "validation"; a validation run also sees the train dates as history
     but only bets on validation dates. An order whose latest quote is older than `max_quote_age` isn't filled; it's
-    counted as stale."""
+    counted as stale.
+
+    Each pass runs in a fresh interpreter by default, so the strategy must be picklable (defined at module level).
+    `isolate=False` runs both passes in this process instead, for code that has to be watched through a closure;
+    the report and the trial log then say isolated: false."""
     if not isinstance(max_quote_age, timedelta) or max_quote_age < timedelta(0):
         raise ValueError(f"max_quote_age must be a timedelta of zero or more, got {max_quote_age!r}")
     if split == "train":
@@ -267,16 +224,17 @@ def run(strategy: Strategy, data: Dataset, *, hypothesis: str, split: str, seale
     visible = data.restrict(visible_days)
     bettable = frozenset(m.market_id for m in visible.markets if m.day in bet_days)
     name = getattr(strategy, "name", None) or getattr(strategy, "__name__", None) or type(strategy).__name__
+    blob = pickled(strategy) if isolate else None  # refused before the trial starts: it never ran
 
     # The trial counts from here, before the strategy sees anything: a run that raises, is interrupted or is killed
     # still counts toward its family.
     trial = registry._start(
         hypothesis=hypothesis, strategy=name, params=dict(getattr(strategy, "params", {}) or {}), split=split,
         fingerprint=fingerprint(visible), costs={"added": costs.added, "fee_rate": costs.fee_rate},
-        max_quote_age=max_quote_age.total_seconds(),
+        max_quote_age=max_quote_age.total_seconds(), isolated=isolate,
     )
     try:
-        report = _evaluate(strategy, visible, bettable, costs, max_quote_age, trial, registry, name, alpha)
+        report = _evaluate(strategy, blob, visible, bettable, costs, max_quote_age, trial, registry, name, alpha)
     except BaseException as e:
         registry._finish(trial["trial_id"], status=f"raised: {type(e).__name__}")
         raise
@@ -284,10 +242,9 @@ def run(strategy: Strategy, data: Dataset, *, hypothesis: str, split: str, seale
     return report
 
 
-def _evaluate(strategy: Strategy, visible: Dataset, bettable: frozenset[str], costs: Costs,
+def _evaluate(strategy: Strategy, blob: bytes | None, visible: Dataset, bettable: frozenset[str], costs: Costs,
               max_quote_age: timedelta, trial: dict, registry: TrialRegistry, name: str, alpha: float) -> Report:
-    real = _decide(strategy, visible, bettable, costs, max_quote_age)
-    placebo = _decide(strategy, shuffle_signals(visible), bettable, costs, max_quote_age)
+    real, placebo = run_passes(strategy, blob, [visible, shuffle_signals(visible)], bettable, costs, max_quote_age)
     fills, reads = real.fills, real.reads
     bets = _settle(fills, visible, costs)
     placebo_bets = _settle(placebo.fills, visible, costs)
@@ -309,6 +266,7 @@ def _evaluate(strategy: Strategy, visible: Dataset, bettable: frozenset[str], co
         "bar_p_max": bar.p_max,
         "placebo_profit_per_bet": _per_bet(placebo_bets),
         "placebo_informative": reads > 0,
+        "placebo_problem": _placebo_problem(real, placebo),
         "unsettled": len(fills) - len(bets),
         "stale": real.stale,
         "quote_age_median_min": statistics.median(ages) if ages else None,
@@ -320,6 +278,7 @@ def _evaluate(strategy: Strategy, visible: Dataset, bettable: frozenset[str], co
         n_bets=len(bets), staked=sum(b["size"] for b in bets), profit=headline["profit"], profit_per_bet=per_bet,
         range_dates=r_dates, range_weeks=r_weeks, p_value=p, bar=bar, placebo_bets=len(placebo_bets),
         placebo_profit_per_bet=headline["placebo_profit_per_bet"], placebo_informative=reads > 0,
+        placebo_problem=headline["placebo_problem"], isolated=blob is not None,
         unsettled=headline["unsettled"], stale=real.stale, max_quote_age=max_quote_age,
         quote_age_min=(headline["quote_age_median_min"], headline["quote_age_max_min"]), curve=curve, break_even=headline["break_even"], n_trials=n_trials,
         headline=headline, bets=bets,

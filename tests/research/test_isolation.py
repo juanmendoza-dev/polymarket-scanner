@@ -1,0 +1,76 @@
+"""State outside the strategy object (class attributes, module globals, closures) must not carry from one pass to
+the next, or from one trial to the next. By default each pass runs in a fresh interpreter."""
+
+from datetime import date
+
+import pytest
+
+import research_strategies as rs
+from pmscan.research.harness import run
+from pmscan.research.holdout import SealedSplit, SplitSpec, fix_split
+from pmscan.research.synthetic import SignalEdge, make_world
+from pmscan.research.trials import TrialRegistry
+
+SPEC = SplitSpec(holdout_from=date(2026, 7, 20), validation_from=date(2026, 6, 20))  # 80 train dates
+
+
+@pytest.fixture
+def lab(tmp_path):
+    fix_split(SPEC, tmp_path / "split.json")
+    sealed = SealedSplit(tmp_path / "split.json", tmp_path / "UNLOCK_HOLDOUT", tmp_path / "access.jsonl")
+    return {"sealed": sealed, "registry": TrialRegistry(tmp_path / "trials.jsonl")}
+
+
+@pytest.fixture(scope="module")
+def world():
+    return make_world(days=120, markets_per_day=10, edge_sd=0.0, seed=5)
+
+
+def test_class_level_state_does_not_reach_the_placebo(lab, world):
+    r = run(rs.OncePerMarket(), world, hypothesis="H0.synthetic", split="train", **lab)
+    assert r.n_bets == 80 * 10
+    assert r.placebo_bets == r.n_bets
+    assert r.placebo_problem is None
+    assert rs.OncePerMarket.seen == set()  # it never ran in this process
+
+
+def test_module_cache_does_not_carry_to_the_next_trial(lab, world):
+    first = run(rs.bet_on_known_outcomes, world, hypothesis="H0.synthetic", split="train", **lab)
+    second = run(rs.bet_on_known_outcomes, world, hypothesis="H0.synthetic", split="train", **lab)
+    assert (first.n_bets, first.placebo_bets, second.n_bets) == (0, 0, 0)
+    assert not second.passes_bar
+    assert rs.KNOWN_OUTCOMES == {}
+
+
+def test_placebo_with_no_bets_is_flagged(lab):
+    edge = make_world(days=120, markets_per_day=30, edge_sd=0.10, seed=1)
+    seen = set()
+    inner = SignalEdge()
+
+    def once(view):  # a closure: `seen` is shared by both passes when they run in one process
+        fresh = {m.market_id for m in view.open_markets() if m.market_id not in seen}
+        seen.update(fresh)
+        return [o for o in inner(view) if o.market_id in fresh]
+
+    with pytest.raises(TypeError, match="isolate=False"):
+        run(once, edge, hypothesis="H0.synthetic", split="train", **lab)  # can't be sent to a fresh process
+    assert lab["registry"].trials() == []  # refused before it started, so it never ran
+
+    r = run(once, edge, hypothesis="H0.synthetic", split="train", isolate=False, **lab)
+    assert r.n_bets > 500 and r.placebo_bets == 0
+    assert "placebo made no bets" in r.placebo_problem
+    assert r.p_value <= r.bar.p_max  # it would pass on its p-value alone
+    assert not r.passes_bar
+    text = "\n".join(r.lines())
+    assert "placebo made no bets" in text and "isolated: false" in text
+    t = lab["registry"].trials()[0]
+    assert t["isolated"] is False and t["headline"]["placebo_problem"] == r.placebo_problem
+
+
+def test_instance_state_starts_fresh_each_pass(lab, world):
+    for isolate in (False, True):
+        s = rs.StopsAfter(50)
+        r = run(s, world, hypothesis="H0.synthetic", split="train", isolate=isolate, **lab)
+        assert (r.n_bets, r.placebo_bets) == (50, 50)
+        assert r.placebo_problem is None
+        assert s.placed == 0  # the caller's object is never the one that runs

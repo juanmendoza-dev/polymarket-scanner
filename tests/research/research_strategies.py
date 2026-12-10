@@ -1,0 +1,114 @@
+"""Strategies the research tests run. They live at module level in this small module, not in the test files: by
+default each pass runs in a fresh interpreter, which has to import the strategy by name, and importing only this
+(not the test module and the whole harness) keeps every spawned pass quick."""
+
+from types import SimpleNamespace
+
+from pmscan.research.strategy import Order
+from pmscan.research.synthetic import buy_every_yes
+
+
+class GivesUpWhenLosing:
+    """Bets, then raises at a later decision: the kind of run a strategy (or a person at Ctrl-C) would like to
+    drop from the count."""
+
+    name = "gives_up"
+
+    def __init__(self, error: type[BaseException]):
+        self.error = error
+        self.decisions = 0
+
+    def __call__(self, view):
+        self.decisions += 1
+        if self.decisions == 10:
+            raise self.error("losing, stop")
+        return buy_every_yes(view)
+
+
+def follow_the_late_signal(view):
+    for m in view.open_markets():
+        late = view.signals(m.market_id, "late")
+        if m.decide_at < view.t and late:
+            yield Order(m.market_id, "yes" if late[-1].value > 0.5 else "no", 2.0)
+
+
+def follow_the_price_move(view):
+    for m in view.open_markets():
+        if m.decide_at < view.t:
+            before = view.quotes(m.market_id, until=m.decide_at)[-1]
+            yield Order(m.market_id, "yes" if view.quote(m.market_id).mid > before.mid else "no", 2.0)
+
+
+class ReturnsLookalikes:
+    """Returns objects that look like orders but aren't Order."""
+
+    def __call__(self, view):
+        return [SimpleNamespace(market_id=m.market_id, side="yes", size=2.0) for m in view.open_markets()
+                if m.decide_at == view.t]
+
+
+class RewritesItsOrders:
+    """Buys No on every market, keeps the Order objects, and once a market has resolved flips the kept order to
+    the side that won. Nothing private is touched: the outcome is public by then."""
+
+    def __init__(self):
+        self.kept = {}
+
+    def __call__(self, view):
+        for o in view.resolved():
+            if o.market_id in self.kept:
+                object.__setattr__(self.kept.pop(o.market_id), "side", "yes" if o.won else "no")
+        orders = [Order(m.market_id, "no", 2.0) for m in view.open_markets() if m.decide_at == view.t]
+        self.kept.update((o.market_id, o) for o in orders)
+        return orders
+
+
+class SizedOrders:
+    def __init__(self, size):
+        self.size = size
+
+    def __call__(self, view):
+        return [Order(m.market_id, "yes", self.size) for m in view.open_markets() if m.decide_at == view.t]
+
+
+# ---- state that lives outside the strategy object ----
+
+class OncePerMarket:
+    """Never bets twice on a market, remembered in a class attribute (shared by every instance in a process)."""
+
+    seen: set = set()
+
+    def __call__(self, view):
+        fresh = [m.market_id for m in view.open_markets()
+                 if m.decide_at == view.t and m.market_id not in OncePerMarket.seen]
+        OncePerMarket.seen.update(fresh)
+        return [Order(mid, "yes", 2.0) for mid in fresh]
+
+
+KNOWN_OUTCOMES: dict[str, bool] = {}
+
+
+def bet_on_known_outcomes(view):
+    """Keeps every resolved outcome in a module-level dict (a "history of similar markets", keyed by market as the
+    extreme case) and bets on markets whose outcome is already in it. Within one pass it never knows an open
+    market's outcome; a cache left over from an earlier pass would know all of them."""
+    for o in view.resolved():
+        KNOWN_OUTCOMES[o.market_id] = o.won
+    return [Order(m.market_id, "yes" if KNOWN_OUTCOMES[m.market_id] else "no", 2.0)
+            for m in view.open_markets() if m.decide_at == view.t and m.market_id in KNOWN_OUTCOMES]
+
+
+class StopsAfter:
+    """Instance state: buys Yes until it has placed `limit` orders."""
+
+    def __init__(self, limit: int):
+        self.limit = limit
+        self.placed = 0
+
+    def __call__(self, view):
+        out = []
+        for m in view.open_markets():
+            if m.decide_at == view.t and self.placed < self.limit:
+                self.placed += 1
+                out.append(Order(m.market_id, "yes", 2.0))
+        return out

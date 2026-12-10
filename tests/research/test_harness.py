@@ -10,6 +10,14 @@ from pmscan.research.holdout import SealedSplit, SplitSpec, fix_split
 from pmscan.research.strategy import Costs, Dataset, LookaheadError, Market, Order, OrderError, Outcome, Quote
 from pmscan.research.synthetic import SignalEdge, buy_every_yes, make_world
 from pmscan.research.trials import TrialRegistry
+from research_strategies import (
+    GivesUpWhenLosing,
+    ReturnsLookalikes,
+    RewritesItsOrders,
+    SizedOrders,
+    follow_the_late_signal,
+    follow_the_price_move,
+)
 
 # World: 2026-04-01 for 120 days. Train to 06-19, validation 06-20 to 07-19, holdout from 07-20.
 SPEC = SplitSpec(holdout_from=date(2026, 7, 20), validation_from=date(2026, 6, 20))
@@ -82,7 +90,7 @@ def test_reading_the_future_raises(lab, edge_world):
         return []
 
     with pytest.raises(LookaheadError):
-        run(peeker, edge_world, hypothesis="H0.synthetic", split="train", **lab)
+        run(peeker, edge_world, hypothesis="H0.synthetic", split="train", isolate=False, **lab)
     assert [t["status"] for t in lab["registry"].trials()] == ["raised: LookaheadError"]
 
 
@@ -91,7 +99,7 @@ def test_reading_an_outcome_before_commit_raises(lab, edge_world):
         return [Order(m.market_id, "yes" if view.outcome(m.market_id) else "no", 2.0) for m in view.open_markets()]
 
     with pytest.raises(LookaheadError, match="hasn't resolved"):
-        run(cheat, edge_world, hypothesis="H0.synthetic", split="train", **lab)
+        run(cheat, edge_world, hypothesis="H0.synthetic", split="train", isolate=False, **lab)
 
 
 def test_future_data_is_not_visible_by_default(lab, edge_world):
@@ -106,7 +114,7 @@ def test_future_data_is_not_visible_by_default(lab, edge_world):
             seen["future quotes"] += q is not None and q.ts > view.t
         return []
 
-    run(looker, edge_world, hypothesis="H0.synthetic", split="train", **lab)
+    run(looker, edge_world, hypothesis="H0.synthetic", split="train", isolate=False, **lab)
     assert seen == Counter({"late": 0, "future quotes": 0})
 
 
@@ -117,7 +125,7 @@ def test_past_outcomes_are_readable(lab, edge_world):
         counts.append(len(view.resolved()))
         return []
 
-    run(historian, edge_world, hypothesis="H0.synthetic", split="train", **lab)
+    run(historian, edge_world, hypothesis="H0.synthetic", split="train", isolate=False, **lab)
     counts = counts[: len(counts) // 2]  # the closure's list is shared by the real pass and the placebo pass
     assert counts[0] == 0
     assert counts[-1] == 78 * 30  # all but the last two train dates resolved by the last decision
@@ -157,7 +165,7 @@ def test_validation_bets_only_on_validation_days_with_train_as_history(lab, edge
         history.append(len(view.resolved()))
         return SignalEdge()(view)
 
-    r = run(strat, edge_world, hypothesis="H0.synthetic", split="validation", **lab)
+    r = run(strat, edge_world, hypothesis="H0.synthetic", split="validation", isolate=False, **lab)
     assert r.n_bets > 0
     assert all(date(2026, 6, 20) <= b["target"] < HOLDOUT_FROM for b in r.bets)
     assert history[0] >= 79 * 30  # every train date resolved before the first validation decision
@@ -169,7 +177,7 @@ def test_order_on_a_market_that_isnt_open_raises(lab, edge_world):
         return [Order(done[0].market_id, "yes", 2.0)] if done else []
 
     with pytest.raises(OrderError, match="isn't open"):
-        run(stale, edge_world, hypothesis="H0.synthetic", split="train", **lab)
+        run(stale, edge_world, hypothesis="H0.synthetic", split="train", isolate=False, **lab)
 
 
 def test_price_only_strategy_gets_an_identical_placebo(lab, edge_world):
@@ -177,7 +185,7 @@ def test_price_only_strategy_gets_an_identical_placebo(lab, edge_world):
         return [Order(m.market_id, "yes", 2.0) for m in view.open_markets()
                 if m.decide_at == view.t and view.quote(m.market_id).mid < 0.3]
 
-    r = run(cheap_yes, edge_world, hypothesis="H0.synthetic", split="train", **lab)
+    r = run(cheap_yes, edge_world, hypothesis="H0.synthetic", split="train", isolate=False, **lab)
     assert not r.placebo_informative
     assert r.placebo_bets == r.n_bets
     assert r.placebo_profit_per_bet == pytest.approx(r.profit_per_bet)
@@ -261,7 +269,8 @@ def test_no_holdout_row_reaches_a_strategy(tmp_path, split):
                 pass
         return []
 
-    run(spy, world, hypothesis="H0.synthetic", split=split, sealed=sealed, registry=TrialRegistry(tmp_path / "t.jsonl"))
+    run(spy, world, hypothesis="H0.synthetic", split=split, sealed=sealed, registry=TrialRegistry(tmp_path / "t.jsonl"),
+        isolate=False)
     assert seen
     for x in seen:
         if x is None:
@@ -285,23 +294,6 @@ def test_orders_on_markets_that_never_resolve_are_counted(lab, edge_world):
 
 # ---- every run is counted, however it ends ----
 
-class GivesUpWhenLosing:
-    """Bets, then raises at a later decision: the kind of run a strategy (or a person at Ctrl-C) would like to
-    drop from the count."""
-
-    name = "gives_up"
-
-    def __init__(self, error: type[BaseException]):
-        self.error = error
-        self.decisions = 0
-
-    def __call__(self, view):
-        self.decisions += 1
-        if self.decisions == 10:
-            raise self.error("losing, stop")
-        return buy_every_yes(view)
-
-
 def test_raising_run_is_counted(lab, edge_world):
     reg = lab["registry"]
     with pytest.raises(ValueError, match="losing"):
@@ -324,21 +316,7 @@ def test_interrupted_run_is_counted(lab, edge_world):
 # ---- stale quotes ----
 # In make_world, yesterday's market is still open at today's decision (it resolves at 23:00 on its target day).
 # Its latest quote is 21h old and already moved toward the outcome, and its "late" signal (the outcome) is in the
-# past. Both strategies below would win every bet if those quotes were filled.
-
-def follow_the_late_signal(view):
-    for m in view.open_markets():
-        late = view.signals(m.market_id, "late")
-        if m.decide_at < view.t and late:
-            yield Order(m.market_id, "yes" if late[-1].value > 0.5 else "no", 2.0)
-
-
-def follow_the_price_move(view):
-    for m in view.open_markets():
-        if m.decide_at < view.t:
-            before = view.quotes(m.market_id, until=m.decide_at)[-1]
-            yield Order(m.market_id, "yes" if view.quote(m.market_id).mid > before.mid else "no", 2.0)
-
+# past. follow_the_late_signal and follow_the_price_move would win every bet if those quotes were filled.
 
 def test_stale_quotes_are_not_filled(lab):
     world = make_world(days=120, markets_per_day=10, edge_sd=0.0, seed=4)
@@ -372,35 +350,10 @@ def test_quote_age_boundary(lab):
 
 # ---- orders are copied when they're committed ----
 
-class ReturnsLookalikes:
-    """Returns objects that look like orders but aren't Order."""
-
-    def __call__(self, view):
-        from types import SimpleNamespace
-        return [SimpleNamespace(market_id=m.market_id, side="yes", size=2.0) for m in view.open_markets()
-                if m.decide_at == view.t]
-
-
 def test_only_order_instances_are_accepted(lab, edge_world):
     with pytest.raises(OrderError, match="Order objects"):
         run(ReturnsLookalikes(), edge_world, hypothesis="H0.synthetic", split="train", **lab)
     assert [t["status"] for t in lab["registry"].trials()] == ["raised: OrderError"]
-
-
-class RewritesItsOrders:
-    """Buys No on every market, keeps the Order objects, and once a market has resolved flips the kept order to
-    the side that won. Nothing private is touched: the outcome is public by then."""
-
-    def __init__(self):
-        self.kept = {}
-
-    def __call__(self, view):
-        for o in view.resolved():
-            if o.market_id in self.kept:
-                object.__setattr__(self.kept.pop(o.market_id), "side", "yes" if o.won else "no")
-        orders = [Order(m.market_id, "no", 2.0) for m in view.open_markets() if m.decide_at == view.t]
-        self.kept.update((o.market_id, o) for o in orders)
-        return orders
 
 
 def test_settlement_uses_the_committed_order(lab, edge_world):
@@ -408,14 +361,6 @@ def test_settlement_uses_the_committed_order(lab, edge_world):
     assert r.n_bets == 80 * 30
     assert {b["side"] for b in r.bets} == {"no"}
     assert sum(b["won"] for b in r.bets) < 0.8 * r.n_bets  # would be every resolved one if the rewrite counted
-
-
-class SizedOrders:
-    def __init__(self, size):
-        self.size = size
-
-    def __call__(self, view):
-        return [Order(m.market_id, "yes", self.size) for m in view.open_markets() if m.decide_at == view.t]
 
 
 def test_bad_sizes_are_refused(lab, edge_world):
