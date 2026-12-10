@@ -1,13 +1,13 @@
 import math
 from collections import Counter
 from dataclasses import replace
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 import pytest
 
 from pmscan.research.harness import run, shuffle_signals
 from pmscan.research.holdout import SealedSplit, SplitSpec, fix_split
-from pmscan.research.strategy import Costs, Dataset, LookaheadError, Order, OrderError
+from pmscan.research.strategy import Costs, Dataset, LookaheadError, Market, Order, OrderError, Outcome, Quote
 from pmscan.research.synthetic import SignalEdge, buy_every_yes, make_world
 from pmscan.research.trials import TrialRegistry
 
@@ -319,3 +319,52 @@ def test_interrupted_run_is_counted(lab, edge_world):
         run(GivesUpWhenLosing(KeyboardInterrupt), edge_world, hypothesis="H0.synthetic", split="train", **lab)
     assert reg.count("H0") == 1
     assert [t["status"] for t in reg.trials()] == ["raised: KeyboardInterrupt"]
+
+
+# ---- stale quotes ----
+# In make_world, yesterday's market is still open at today's decision (it resolves at 23:00 on its target day).
+# Its latest quote is 21h old and already moved toward the outcome, and its "late" signal (the outcome) is in the
+# past. Both strategies below would win every bet if those quotes were filled.
+
+def follow_the_late_signal(view):
+    for m in view.open_markets():
+        late = view.signals(m.market_id, "late")
+        if m.decide_at < view.t and late:
+            yield Order(m.market_id, "yes" if late[-1].value > 0.5 else "no", 2.0)
+
+
+def follow_the_price_move(view):
+    for m in view.open_markets():
+        if m.decide_at < view.t:
+            before = view.quotes(m.market_id, until=m.decide_at)[-1]
+            yield Order(m.market_id, "yes" if view.quote(m.market_id).mid > before.mid else "no", 2.0)
+
+
+def test_stale_quotes_are_not_filled(lab):
+    world = make_world(days=120, markets_per_day=10, edge_sd=0.0, seed=4)
+    for strategy in (follow_the_late_signal, follow_the_price_move):
+        r = run(strategy, world, hypothesis="H0.synthetic", split="train", **lab)
+        # 80 train decision times; at every one but the first, the 10 markets of the day before are still open
+        assert r.n_bets == 0
+        assert r.stale == 79 * 10
+        assert not r.passes_bar
+    assert [t["headline"]["stale"] for t in lab["registry"].trials()] == [790, 790]
+
+
+DECIDE = datetime(2026, 4, 30, 18, tzinfo=timezone.utc)
+
+
+def one_market(quote_ts: datetime, mid: float = 0.4) -> Dataset:
+    return Dataset([Market("m", date(2026, 5, 1), DECIDE)], [Quote(quote_ts, "m", mid)], [],
+                   [Outcome("m", datetime(2026, 5, 1, 23, tzinfo=timezone.utc), True)])
+
+
+def test_quote_age_boundary(lab):
+    age = timedelta(minutes=90)
+    exactly = run(buy_every_yes, one_market(DECIDE - age), hypothesis="H0.synthetic", split="train",
+                  max_quote_age=age, **lab)
+    assert (exactly.n_bets, exactly.stale) == (1, 0)
+    assert exactly.quote_age_min == (90.0, 90.0)
+    older = run(buy_every_yes, one_market(DECIDE - age - timedelta(microseconds=1)), hypothesis="H0.synthetic",
+                split="train", max_quote_age=age, **lab)
+    assert (older.n_bets, older.stale) == (0, 1)
