@@ -178,9 +178,72 @@ Runner: Agent 1's, run from the scratchpad on a fresh copy of `src`, `tests` and
 - A mutation may list several edits. A revert sometimes needs two sites (for example "settle reads the live order" adds a class and changes the return).
 - The list can be split into slices to run in parallel.
 
-Spawned children inherit the parent's `sys.path`, so they import the copy. MX proves the copy is imported; R3b, R2, R10b and the N8/N10/N12 rows, which only change code that runs in the child, prove the children use it.
+Spawned children inherit the parent's `sys.path`, so they import the copy. MX proves the copy is imported. R2, R3b, R10b, N8, N10 and N12 only change code that runs in the spawned child, and all turn red, so the children use the copy too.
 
-MUTATION_TABLE
+**Result: every revert turns its named test red; all 16 former survivors are now caught; R17 (behaviour-preserving) stays green, as it should.** 58 runs: M0, MX, 37 reverts, 19 survivor rows (N17, N21 and N22 have two variants each).
+
+| id | mutation | result | caught by |
+|---|---|---|---|
+| M0 | none (control) | 101 passed | |
+| MX | `raise ImportError` at the top of the copied `strategy.py` | 5 collection errors | proves the copy is imported |
+| R1a | a raised run gets no finish line | 4 failed | `test_raising_run_is_counted`, `test_interrupted_run_is_counted`, `test_reading_the_future_raises`, `test_only_order_instances_are_accepted` |
+| R1b | count only finished trials | 34 failed | both fix 1 tests, and 32 more: a running trial's own count becomes 0, so no bar can be built |
+| R1c | raised trials don't count (closest to the old behaviour) | 2 failed | `test_raising_run_is_counted`, `test_interrupted_run_is_counted` |
+| R2 | fill at any quote age | 2 failed | `test_stale_quotes_are_not_filled`, `test_quote_age_boundary` |
+| R3a | accept any order-like object | 1 failed | `test_only_order_instances_are_accepted` |
+| R3b | settlement reads the live order again (two edits: a lazy fill class) | 1 failed | `test_settlement_uses_the_committed_order` |
+| R3c | old size check (`size > 0` only) | 1 failed | `test_bad_sizes_are_refused` |
+| R4a | both passes in process by default | 4 failed | `test_class_level_state_does_not_reach_the_placebo`, `test_module_cache_does_not_carry_to_the_next_trial`, `test_placebo_with_no_bets_is_flagged`, `test_trial_records_what_it_needs` |
+| R4b | no flag for a placebo with no bets | 1 failed | `test_placebo_with_no_bets_is_flagged` |
+| R5 | BH sorts by raw p and passes NaN (two edits) | 2 failed | `test_bh_never_passes_nan`, `test_bh_does_not_depend_on_input_order` |
+| R6 | p from the week range by normal approx., no minimum (two edits) | 2 failed | `test_too_few_weeks_gives_no_p`, `test_instance_state_starts_fresh_each_pass` |
+| R7a | relative default paths | 1 failed | `test_default_paths_do_not_depend_on_cwd` |
+| R7b | any hypothesis id | 1 failed | `test_bad_hypothesis_ids_are_refused` |
+| R7c | `re.match` instead of `fullmatch` | 1 failed | `test_bad_hypothesis_ids_are_refused` |
+| R7d | `alpha` is a `run` argument again | 1 failed | `test_alpha_is_recorded` |
+| R8 | `passes()` uses the count when the trial ran | 1 failed | `test_family_bar_uses_the_current_count` |
+| R9a | informative = read any signal | 1 failed | `test_noop_shuffle_is_not_informative` |
+| R9b | the counter counts calls | 1 failed | `test_signal_counter_cannot_be_faked` |
+| R10a | quotes at or outside 0 and 1 accepted | 1 failed | `test_quotes_outside_0_1_are_refused` |
+| R10b | fills at $1 or more accepted | 1 failed | `test_fill_costing_a_dollar_or_more_is_refused` |
+| R11 | `never_open` not counted | 1 failed | `test_markets_resolved_before_their_decision_are_counted` |
+| R12a | empty unlock note accepted (two edits) | 1 failed | `test_empty_unlock_note_is_refused` |
+| R12b | access log not checked (two edits) | 1 failed | `test_access_log_edits_are_detected` |
+| R12c | split change not refused | 1 failed | `test_split_change_is_refused_by_run` |
+| R12d | split without a holdout accepted | 1 failed | `test_split_without_holdout_is_refused` |
+| R12e | embargo ignored | 2 failed | `test_embargo_days_are_neither_train_nor_validation`, `test_visible_drops_holdout_rows` |
+| R12f | `visible()` keeps holdout dates | 2 failed | `test_visible_drops_holdout_rows`, `test_search_api_never_returns_a_holdout_day` |
+| R13a | no lock (the `flock` call replaced by `pass`) | 2 failed, in 4 of 4 runs | `test_concurrent_appends_keep_the_chain`, `test_lock_is_released_when_a_writer_dies` |
+| R13b | a plain lock file (`O_EXCL`) that outlives its writer (two edits) | 1 failed (after the 30s lock timeout) | `test_lock_is_released_when_a_writer_dies` |
+| R13c | a cut-off line gives a raw `JSONDecodeError` | 1 failed | `test_half_written_line_raises_registry_error` |
+| R13d | `head()` hashes the first line | 1 failed | `test_head_is_the_last_line_hash` |
+| R15a | no placebo seed in the trial | 1 failed | `test_trial_records_what_it_needs` |
+| R15b | no source hash in the trial | 1 failed | `test_trial_records_what_it_needs` |
+| R16a | naive datetimes accepted | 1 failed | `test_dataset_refuses_naive_datetimes` |
+| R16b | repeated market ids accepted | 1 failed | `test_dataset_refuses_duplicates` |
+| R16c | repeated outcomes accepted | 1 failed | `test_dataset_refuses_duplicates` |
+| R17 | `open_markets()` rescans from the start (the old code) | 101 passed | behaviour-preserving: green is the expected result |
+| N6 | `_until`: `>` to `>=` | 1 failed | `test_asking_up_to_exactly_t_is_fine` |
+| N8 | side check removed | 1 failed | `test_fill_refuses_bad_side_and_missing_quote` |
+| N9 | size check removed | 1 failed | `test_bad_sizes_are_refused` |
+| N10 | no-quote check removed, fill at 0.5 (two edits) | 1 failed | `test_fill_refuses_bad_side_and_missing_quote` |
+| N12 | No side priced at the Yes mid | 1 failed | `test_no_fill_is_priced_at_one_minus_the_yes_mid` |
+| N15 | p clusters per bet instead of per week | 1 failed | `test_one_sided_p_hand_value` |
+| N16 | p clusters per date | 1 failed | `test_one_sided_p_hand_value` |
+| N17a | G/(G−1) factor dropped | 1 failed | `test_one_sided_p_hand_value` |
+| N17b | normal tail instead of t with G − 1 df | 2 failed | `test_one_sided_p_hand_value`, `test_null_rejection_rate_is_near_nominal` |
+| N18 | placebo seed random per run | 1 failed | `test_placebo_is_reproducible_across_runs` |
+| N19 | deep copy removed (in-process mode) | 1 failed | `test_instance_state_starts_fresh_each_pass` |
+| N20 | fingerprint ignores signals | 1 failed | `test_fingerprint_covers_every_table` |
+| N21a | `run`'s bar counts every family | 1 failed | `test_bar_counts_only_its_family` |
+| N21b | `passes()` counts every family | 1 failed | `test_family_bar_uses_the_current_count` |
+| N22a | headline `placebo_informative` always true | 3 failed | `test_headline_and_report_agree`, `test_noop_shuffle_is_not_informative`, `test_price_only_strategy_gets_an_identical_placebo` |
+| N22b | report `placebo_informative` always true | 3 failed | same three |
+| N25 | `verify` accepts a line without `prev` | 1 failed | `test_verify_rejects_a_line_without_prev` |
+| N27 | BH `<=` to `<` | 1 failed | `test_bh_passes_at_equality` |
+| N35 | zero-SE guard removed | 1 failed | `test_one_sided_p_hand_value` |
+
+Fix 14 (07's #15) is the N rows. The old N15, N16, N17 and N35 targeted the normal-approximation `one_sided_p`, which no longer exists, so they're rewritten against the new p code: per-bet clusters, per-date clusters, the G/(G−1) factor or the df, and the zero-SE guard. Each research run took 25-30s (R13b 58s, the lock timeout), three slices in parallel.
 
 ## Timings
 
@@ -198,8 +261,8 @@ MUTATION_TABLE
 
 | | before (`a207f8a`) | after |
 |---|---|---|
-| `uv run pytest` | 366 passed in 25.1s | SUITE_AFTER |
-| `tests/research` | 54 passed in 7.4s | RESEARCH_AFTER |
+| `uv run pytest` | 366 passed in 25.1s | 413 passed in 44.4s |
+| `tests/research` | 54 passed in 7.4s | 101 passed in 24.7s |
 
 Spawn adds two processes per `run`, started together. Moving the test strategies into a small module that doesn't import the harness keeps each child's start-up to roughly 0.2s of imports.
 
