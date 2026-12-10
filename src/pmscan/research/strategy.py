@@ -125,6 +125,10 @@ class Dataset:
             raise ValueError("a market can have only one outcome; settlement and resolved() would disagree")
         self.resolved_order = sorted(self.outcomes, key=lambda o: o.resolved_at)
         self.resolved_ts = [o.resolved_at for o in self.resolved_order]
+        self.decide_ts = [m.decide_at for m in self.markets]
+        position = {m.market_id: i for i, m in enumerate(self.markets)}
+        self.close_idx = [position[o.market_id] for o in self.resolved_order]  # markets in the order they resolve
+        self._open = _OpenMarkets(self)
 
     @property
     def days(self) -> list[date]:
@@ -140,6 +144,41 @@ class Dataset:
             [s for s in self.signals if s.market_id in ids],
             [o for o in self.outcomes if o.market_id in ids],
         )
+
+
+class _OpenMarkets:
+    """The markets listed by t (decide_at <= t) and not resolved by then (resolved_at > t), in the dataset's order.
+    Kept up to date as t moves forward, so a run with many decision times doesn't rescan every market at each one;
+    asking about an earlier t starts over."""
+
+    def __init__(self, data: Dataset):
+        self._data = data
+        self._reset()
+
+    def _reset(self) -> None:
+        self._t: datetime | None = None
+        self._listed = 0  # markets[:_listed] have decide_at <= t
+        self._closed = 0  # close_idx[:_closed] have resolved by t
+        self._gone: set[int] = set()
+        self._now: dict[int, Market] = {}  # open markets by position; positions only grow, so the order holds
+        self._tuple: tuple[Market, ...] = ()
+
+    def at(self, t: datetime) -> tuple[Market, ...]:
+        if self._t is not None and t < self._t:
+            self._reset()
+        if t != self._t:
+            d = self._data
+            closed = bisect_right(d.resolved_ts, t)
+            for i in d.close_idx[self._closed:closed]:
+                self._gone.add(i)
+                self._now.pop(i, None)
+            listed = bisect_right(d.decide_ts, t)
+            for i in range(self._listed, listed):
+                if i not in self._gone:  # resolved before it was listed: never open
+                    self._now[i] = d.markets[i]
+            self._t, self._closed, self._listed = t, closed, listed
+            self._tuple = tuple(self._now.values())
+        return self._tuple
 
 
 def _cut(index: dict, key, until: datetime) -> tuple:
@@ -182,14 +221,7 @@ class View:
 
     def open_markets(self) -> tuple[Market, ...]:
         """Markets that can be bet now: listed (decide_at <= t), not resolved yet, and in this run's split."""
-        out = []
-        for m in self._data.markets:
-            if m.decide_at > self._t:
-                break
-            o = self._data.outcome_by_id.get(m.market_id)
-            if m.market_id in self._bettable and (o is None or o.resolved_at > self._t):
-                out.append(m)
-        return tuple(out)
+        return tuple(m for m in self._data._open.at(self._t) if m.market_id in self._bettable)
 
     def quotes(self, market_id: str, until: datetime | None = None) -> tuple[Quote, ...]:
         return _cut(self._data.quote_index, market_id, self._until(until))
