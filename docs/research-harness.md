@@ -8,15 +8,20 @@
 |---|---|---|
 | Lookahead | The strategy only sees a `View` at time `t`. Asking for data after `t` raises `LookaheadError`. Data stamped exactly at `t` counts as known. | `strategy.py` |
 | Reading the outcome early | `view.outcome(m)` raises until market `m` has resolved. Past resolved outcomes are readable (for fitting, as the weather rule does). Bets are settled only after every decision is made. | `strategy.py`, `harness.py` |
-| Free trades | Every fill pays mid + added cost + taker fee, using the same formula as the weather rule's `cost_per_share`. A break-even curve shows how much the result depends on the assumed cost. | `harness.py` |
-| Luck that looks like skill | Bootstrap ranges that resample whole dates and whole weeks (the weather package's own functions), a one-sided p-value, and a bar that rises with the number of trials. | `harness.py`, `trials.py` |
-| Forgetting how many things were tried | Every `run` appends a trial to `data/research/trials.jsonl`, and there's no way to opt out. Each line carries the hash of the one before it, so editing, deleting or reordering earlier lines is detected. Changing or dropping the newest lines isn't detectable from the file alone (see below). | `trials.py` |
-| Tuning on the final test | Holdout dates never reach a strategy. Only the user unlocks them, and every access is logged. | `holdout.py` |
-| A harness that makes money from noise | A placebo run with the signals shuffled within each date (seed 0). It should lose about the costs. | `harness.py` |
+| Changing an order after the fact | Only `Order` objects are accepted. Each is copied into plain values when it's committed, and settlement reads only the copy, so a strategy that keeps its orders and edits them later changes nothing. Sizes must be finite dollars above 0. | `passes.py` |
+| Fills at old prices | An order whose latest quote is older than `max_quote_age` (default 90 minutes) isn't filled. It's counted as stale in the report and the trial log, and the report gives the median and max quote age of the fills. | `passes.py` |
+| Free trades | Every fill pays mid + added cost + taker fee, using the same formula as the weather rule's `cost_per_share`. A fill costing $1 or more is refused, and quotes must be strictly between 0 and 1. A break-even curve shows how much the result depends on the assumed cost. | `passes.py`, `strategy.py`, `harness.py` |
+| State carried between passes or trials | Each pass (real and placebo) runs in a fresh interpreter, so module globals, class attributes and closures start clean in every pass and every trial, and the process holds only that pass's data. | `passes.py` |
+| Luck that looks like skill | Bootstrap ranges that resample whole dates and whole weeks (the weather package's own functions), a one-sided p-value from a t on week totals, no p-value at all below 8 weeks, and a bar that rises with the number of trials. | `harness.py`, `trials.py` |
+| Forgetting how many things were tried | Every `run` writes a start line to the trial log before the strategy sees any data, so a run that raises, is interrupted or is killed still counts. The log is hash-chained, locked against parallel writers, and lives in the repo's `data/research/` wherever Python is started. Hypothesis ids have one spelling, and alpha is fixed. | `trials.py`, `harness.py` |
+| Tuning on the final test | Holdout dates never reach a strategy. Adapters load data through `visible()`, so holdout rows are never in memory during a search. Only the user unlocks the holdout, with a note saying why, and every access goes into a hash-chained log. A family can't move to a different split after it has searched. | `holdout.py` |
+| A harness that makes money from noise | A placebo run with the signals shuffled within each date (seed 0). It should lose about the costs. A placebo that can't be trusted is flagged, and the run then doesn't pass. | `harness.py` |
+| Inputs that make numbers silently wrong | `Dataset` refuses datetimes without a time zone, repeated market ids, more than one outcome per market, and rows for markets that aren't in the data. | `strategy.py` |
 
 ## Writing a strategy
 
 ```python
+# my_strategies.py
 from pmscan.research.strategy import Order
 
 def cheap_forecast(view):
@@ -29,46 +34,78 @@ def cheap_forecast(view):
             yield Order(m.market_id, "yes", 2.0)   # size is dollars staked
 ```
 
+```python
+# run_it.py
+from pmscan.research.harness import run
+from my_strategies import cheap_forecast
+
+if __name__ == "__main__":
+    report = run(cheap_forecast, dataset, hypothesis="H4.longshot", split="train")
+    print("\n".join(report.lines()))
+```
+
+- **Put strategies in a `.py` module, and guard scripts with `if __name__ == "__main__":`.** Each pass runs in a freshly started interpreter (`multiprocessing` spawn), which imports the strategy by name. A closure, a lambda, or a function defined inside another function can't be sent there: `run` refuses it with a `TypeError` before the trial starts. A strategy defined in a notebook, or in code piped into `python`, can't be imported by the fresh interpreter either; import it from a module instead.
+- **State** can live anywhere: on the object, in a class attribute, or in a module global. Every pass starts from a fresh copy of the object, in a fresh interpreter, so nothing carries from the real pass to the placebo or from one trial to the next. The caller's object is never the one that runs.
+- `isolate=False` runs both passes in this process instead, each with a deep copy of the strategy. It exists for tests that watch a strategy through a closure. Module and class state then carry over, and the report and the trial line both say `isolated: false`.
 - Anything the strategy uses as outside information (a forecast, an observation, another venue's price) should arrive as a `Signal`. The placebo shuffles signals, so information hidden anywhere else isn't tested by it.
 - `view.resolved()` gives every outcome known by `t`, for fitting.
-- Give a class `name` and `params` attributes and they're recorded in the trial log. A plain function is logged under its name.
-- Keep state on the strategy object, not in a closure. The harness deep-copies the strategy before the real pass and the placebo pass, so object state starts fresh each time. State in a closure is shared between the two passes.
-- Running it: `run(strategy, dataset, hypothesis="H4.longshot", split="train", sealed=SealedSplit(), registry=TrialRegistry())` returns a `Report`. `report.lines()` gives a markdown table.
+- Give a class `name` and `params` attributes and they're recorded in the trial log. A plain function is logged under its name. The log also records a hash of the strategy's source (its function or class), so two strategies with the same name and params can be told apart.
+- Return `Order` objects, nothing else. Sizes are dollars, a finite number above 0.
+- `run(strategy, dataset, hypothesis="H4.longshot", split="train")` returns a `Report`; `report.lines()` gives a markdown table. `sealed` and `registry` default to the repo's `data/research/` files. Pass others only in tests: the report and the trial line then show the paths, and the trial isn't in the real count. Other arguments: `costs`, `max_quote_age` (a `timedelta`, recorded in the trial), `isolate`.
+- A fresh interpreter adds about a second per run (both passes start at once).
 
 `synthetic.py` has a test world (`make_world`, with a planted edge you can switch on) and two example strategies.
 
 ## Splits, the holdout and the trial log
 
-- **The split** is fixed once with `fix_split(SplitSpec(...))` and stored in `data/research/split.json`. A date is holdout if it's on or after `holdout_from` or falls in every Nth week. Otherwise it's validation if it's on or after `validation_from`, and train before that. Writing a different split later raises an error.
+- **The split** is fixed once with `fix_split(SplitSpec(...))` and stored in `data/research/split.json`. A date is holdout if it's on or after `holdout_from` or falls in every Nth week. A split without a holdout is refused. A date within `embargo_days` of a holdout date is **embargo**: neither train nor validation, so neighbouring dates that share the holdout's weather, or markets that trade during a holdout week, don't leak into the search. `embargo_days` defaults to 0; the real value is the user's choice (see "Next step"). Otherwise a date is validation if it's on or after `validation_from`, and train before that. Writing a different split later raises an error.
+- **Loading data**: adapters must build their `Dataset` through `SealedSplit().visible(dataset)`, which drops holdout and embargo dates. `run` cuts the data itself too, but a `Dataset` that holds holdout rows can still be plotted or summarised by the caller before `run` is called.
+- **Every trial records the split's hash.** The trial log refuses a run whose split differs from the one its family's earlier trials used, so moving the holdout after searching can't go unnoticed, even if `split.json` is deleted and rewritten.
 - **Search** runs on `split="train"`. A `"validation"` run also sees the train dates as history, but bets only on validation dates. `"holdout"` is refused by both `run` and the trial log.
-- **The holdout** is unlocked only by the user creating `data/research/UNLOCK_HOLDOUT` by hand. Its text is copied into the log, so write why. `SealedSplit.holdout_days()` raises without the file. Every call, allowed or refused, is appended to `data/research/holdout_access.jsonl`. A second allowed use works but is flagged "holdout already used once". There's deliberately no `run` on the holdout yet: the one final test of a candidate should be written together with the user when there is a candidate.
-- **The trial log**: one line per run, with the id, hypothesis, family, UTC time, git commit and dirty flag, strategy name and params, split, sample fingerprint, costs, bet count and headline numbers. `registry.count("H4")` gives the trials so far in a family (the id up to the first dot). The hash chain catches changes to earlier lines, but nothing in the file can show that the last few lines were changed or deleted, which is exactly what deleting a run you didn't like would look like. To cover that, copy the log somewhere else from time to time, or write its last line's hash into a commit.
-- **The bar**: `significance_bar(n)` is Bonferroni: each trial's one-sided p must be at or below `alpha / n`. It assumes nothing about how the trials relate, and it's conservative when they're variants of one idea. For a study of many separate cells (H4), use `benjamini_hochberg(pvalues, q)`, which controls the share of false passes when the tests are independent or positively related.
+- **The holdout** is unlocked only by the user creating `data/research/UNLOCK_HOLDOUT` by hand and writing in it why; an empty file is refused. Its text is copied into the access log. `SealedSplit.holdout_days()` raises without it. Every call, allowed or refused, is appended to `data/research/holdout_access.jsonl`, which is hash-chained like the trial log: removing or editing an earlier access (the one that would flag a reuse, say) is detected. Deleting the whole file isn't; keeping its last line's hash elsewhere covers that, as for the trial log. A second allowed use works but is flagged "holdout already used once". There's deliberately no `run` on the holdout yet: the one final test of a candidate should be written together with the user when there is a candidate.
+- **The trial log** (`data/research/trials.jsonl`): `run` writes a start line before the strategy sees any data, and a finish line when it ends, with the numbers or with `raised: <ExceptionType>`. A start line with no finish line (status `started`) is a run that was killed. Every trial that started counts toward its family. `registry.trials()` merges the two lines into one record per trial. Each trial records the id, hypothesis, family, UTC time, git commit and dirty flag, strategy name, params and source hash, split, split hash and split path, sample fingerprint, costs, alpha, placebo seed, `max_quote_age` (seconds), whether it was isolated, the log's path, bet count and headline numbers.
+- **Family ids** look like `H4` or `H4.longshot.v2`: `H`, digits, then dot-separated parts in lowercase ASCII letters, digits, `_` or `-`. Anything else is refused, because a different spelling would start a family of its own. `registry.count("H4")` gives the trials so far in a family.
+- **The hash chain** catches changes to earlier lines made by hand, or by a tool that doesn't recompute the hashes. It has no secret: a tool that rewrites the file and recomputes every hash passes `verify()`, and changing or dropping the newest lines leaves nothing in the file to see. That is exactly what deleting a run you didn't like would look like. `registry.head()` gives the last line's hash; writing it somewhere else from time to time (a commit message, say) is what makes those changes visible.
+- **Parallel writers**: reads and appends hold an OS lock on a side file (`trials.jsonl.lock`), so several search workers can share one log. The OS drops the lock when its process dies, so a killed writer never blocks the next. A line cut off by a crash makes every read raise `RegistryError` naming the line.
+- **The bar**: `significance_bar(n)` is Bonferroni: a trial's one-sided p must be at or below `ALPHA / n`, with `ALPHA = 0.05` fixed. It assumes nothing about how the trials relate, and it's conservative when they're variants of one idea. The bar printed in a report uses the family's count when that trial ran. **A family's best is judged by `registry.passes(trial_id)`**, which uses the family's count now, later trials included. A validation run counts in the same family as the train runs, so it's judged against every trial of that family, train ones included: conservative, not a leak. For a study of many separate cells (H4), use `benjamini_hochberg(pvalues, q)`, which controls the share of false passes when the tests are independent or positively related. A cell with no p-value (NaN, for example no bets) never passes, but still counts as one of the tests.
 
-## Choices worth knowing
+## The numbers in the report
 
-- **The placebo shuffles signals, not outcomes.** With a fixed stake, shuffling outcomes within a date makes every market win at about that date's average rate, so buying cheap contracts "wins". Buying Yes on every market, at prices spread evenly over 20-80c with 2c added cost and the fee, would make about +9% per dollar staked against shuffled outcomes. That would test whether the market is calibrated within the day, not whether the strategy's information is real. The weather prototype shuffles forecasts for the same reason.
-- **A strategy that reads no signals gets a placebo identical to its real run**, and the report says it's "not informative". That applies to price-only ideas, including most of H4 and momentum. Those need a different control (for example, the same rule on a shifted entry time), which isn't built.
+- **Bets, unsettled, stale, never offered.** Orders on markets that never resolve aren't settled: they're counted as unsettled. Orders at a stale quote aren't filled: they're counted as stale. Bettable markets that resolved at or before their own decision time were never offered to the strategy: they're counted as never offered. If early resolution goes with one side (a "by date" market resolves early when Yes happens), those markets would otherwise vanish and the sample would lean to the other side.
+- **The p-value** is a cluster-robust t on ISO-week totals with G − 1 degrees of freedom. With T_g the profit and n_g the bets in week g, N the bets and G the weeks: mean = ΣT_g / N and se = sqrt(G / (G − 1) · Σ(T_g − mean · n_g)²) / N. With bets in fewer than 8 weeks (`MIN_WEEKS`) there is no p-value: the report says "too few weeks to judge" and the run can't pass. On fair coins over 8 weeks it rejects at p ≤ 0.05 about 6% of the time. A validation or holdout period therefore needs at least 8 weeks with bets to be judged at all.
+- Both bootstrap ranges (whole dates and whole weeks resampled) are still reported, for the size of the uncertainty.
+- Profit is given per bet and per dollar staked; the second compares strategies with different stake sizes fairly.
+
+## The placebo
+
+- **It shuffles signals, not outcomes.** With a fixed stake, shuffling outcomes within a date makes every market win at about that date's average rate, so buying cheap contracts "wins". Buying Yes on every market, at prices spread evenly over 20-80c with 2c added cost and the fee, would make about +9% per dollar staked against shuffled outcomes. That would test whether the market is calibrated within the day, not whether the strategy's information is real. The weather prototype shuffles forecasts for the same reason.
+- **"Not informative"** means the placebo made exactly the same bets as the real run. That happens when the strategy reads no signals (price-only ideas, including most of H4 and momentum), and also when shuffling changes nothing: a signal with one value for every market of a date (a city-wide forecast copied to each bucket), or one market per date. Those need a different control (for example, the same rule at a shifted entry time), which isn't built.
+- **Flagged as broken**, and the run then doesn't pass: the placebo made no bets while the real run did, or the strategy read no signals but the placebo's bets differ anyway. Both mean state carried from one pass to the other, or the strategy isn't deterministic.
+- **A losing placebo is not proof the signal is clean.** It shows the harness doesn't make money from shuffled information. It can't catch a leak carried *in* a signal (an outcome stamped too early by an adapter): that shows up as real wins with a losing placebo, which looks exactly like an edge. The placebo is one draw (seed 0), grouped by date and signal name only. With real data that mixes cities and scales (a New York forecast moved onto a Miami bucket), so a placebo can lose far more than the costs and still look reassuring.
+
+## Other choices worth knowing
+
 - **The cost curve re-prices the same picks** at each added cost. The weather curve redoes the picks instead. Re-pricing answers "what if the real spread was wider for these trades". A strategy that changes its picks with cost would need a full rerun per cost.
-- **The p-value is a normal approximation** from the week-block range: `se = (hi − lo) / 3.92`. It's rough, but it lets the trial count set the bar.
 - Data at exactly `t` counts as known, everywhere. The weather fit uses `resolved_at < entry`, which is stricter by one tick. Real data should be stamped with when it became available, not when it was about.
+- `max_quote_age` defaults to 90 minutes. That's a placeholder until real price history shows how old quotes are at typical decision times; the user sets the real value.
 
 ## What it deliberately doesn't do
 
-- **No data adapters and no real data.** Nothing reads `data/cache/`, `data/backtest/` or `data/paper.csv`. The only paths it touches are `data/research/trials.jsonl`, `split.json`, `UNLOCK_HOLDOUT` and `holdout_access.jsonl`.
+- **No data adapters and no real data.** Nothing reads `data/cache/`, `data/backtest/` or `data/paper.csv`. The only paths it touches are `data/research/trials.jsonl`, `split.json`, `UNLOCK_HOLDOUT`, `holdout_access.jsonl` and their `.lock` side files.
 - No downloads, no network, no scheduler, no CLI command.
 - No order placement, keys or wallet. Read-only, as the rest of the repo.
 - No depth or fill modelling: every order fills in full at mid + added cost. Partial fills need recorded books (paper test design, section 3).
-- Orders on markets that never resolve (voided, or missing from the data) aren't settled. They're counted as "unsettled" in the report and trial log rather than dropped silently.
-- The `View` guards lookahead through its methods. It doesn't stop a strategy from reaching into private attributes such as `view._data`. That's enough for honest code with accidental leaks. Code written by an agent searching for strategies (Automation stage 4) would need a stricter boundary, for example handing it only data already cut at `t`.
+- Functions such as `passes.decide`, `harness._settle` and `cost_curve` can be imported and called directly. Nothing they produce is logged, so results from them don't count; only `run` counts.
+- The `View` guards lookahead through its methods. It doesn't stop a strategy from reaching into private attributes such as `view._data`, but in a fresh interpreter that holds only the data of the run's split (train, or train and validation), never holdout rows. With `isolate=False` a strategy could walk the stack to the caller's data. Nothing stops a strategy from creating the unlock file itself; that's for the user to watch.
 - Not wired to the weather backtest. H1 keeps its own frozen harness.
 
 ## Next step (for the user)
 
-Write the first data adapter: historical resolved markets into a `Dataset` (markets with their target date and decision time, price history as `Quote`s, outcomes with `resolved_at`). That's the input H4's calibration study needs. It needs a network that reaches Polymarket (not school Wi-Fi), and some decisions first:
+Write the first data adapter: historical resolved markets into a `Dataset` (markets with their target date and decision time, price history as `Quote`s, outcomes with `resolved_at`), loaded through `SealedSplit().visible()`. That's the input H4's calibration study needs. It needs a network that reaches Polymarket (not school Wi-Fi), and some decisions first:
 
-1. Fix the split for that data (`fix_split`) **before** anything looks at it, and write it in the decision log.
-2. Approve H4's kill criteria in `docs/hypotheses.md`.
-3. Decide what a "decision time" is for each market type (for example, 24h before resolution).
+1. **The holdout shape**, before the first `fix_split` on real data: one block at the end (simple, no leakage between neighbours, but one season only), or every Nth week with `embargo_days` (spread across seasons, but each holdout week costs about two more weeks of data). Either way the holdout and validation periods need at least 8 weeks with bets to be judged. Write the choice in the decision log.
+2. **`max_quote_age`**: keep 90 minutes or set another value once the price history's gaps are known.
+3. Approve H4's kill criteria in `docs/hypotheses.md`.
+4. Decide what a "decision time" is for each market type (for example, 24h before the scheduled end). `decide_at` must come from the end date known in advance, never from the actual resolution time.
 
-Price-history caveats from review F3 apply: a history point may be a last trade, not a mid, when the spread is above 10c, and points can be hours old. The adapter should keep each quote's real timestamp so the `View` can enforce it.
+Price-history caveats from review F3 apply: a history point may be a last trade, not a mid, when the spread is above 10c, and points can be hours old. The adapter should keep each quote's real timestamp so the `View` can enforce it, and stamp every datetime in UTC.
