@@ -112,3 +112,17 @@ class StopsAfter:
                 self.placed += 1
                 out.append(Order(m.market_id, "yes", 2.0))
         return out
+
+
+# ---- single orders, for checking how one fill is priced or refused ----
+
+def buy_every_no(view):
+    return [Order(m.market_id, "no", 2.0) for m in view.open_markets() if m.decide_at == view.t]
+
+
+class OnSide:
+    def __init__(self, side):
+        self.side = side
+
+    def __call__(self, view):
+        return [Order(m.market_id, self.side, 2.0) for m in view.open_markets() if m.decide_at == view.t]

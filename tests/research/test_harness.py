@@ -6,16 +6,18 @@ from datetime import date, datetime, timedelta, timezone
 
 import pytest
 
-from pmscan.research.harness import one_sided_p, run, shuffle_signals
+from pmscan.research.harness import fingerprint, one_sided_p, run, shuffle_signals
 from pmscan.research.holdout import SealedSplit, SplitSpec, fix_split
 from pmscan.research.strategy import Costs, Dataset, LookaheadError, Market, Order, OrderError, Outcome, Quote
 from pmscan.research.synthetic import SignalEdge, buy_every_yes, make_world
 from pmscan.research.trials import RegistryError, TrialRegistry
 from research_strategies import (
     GivesUpWhenLosing,
+    OnSide,
     ReturnsLookalikes,
     RewritesItsOrders,
     SizedOrders,
+    buy_every_no,
     follow_the_late_signal,
     follow_the_price_move,
 )
@@ -333,9 +335,9 @@ def test_stale_quotes_are_not_filled(lab):
 DECIDE = datetime(2026, 4, 30, 18, tzinfo=timezone.utc)
 
 
-def one_market(quote_ts: datetime, mid: float = 0.4) -> Dataset:
+def one_market(quote_ts: datetime, mid: float = 0.4, won: bool = True) -> Dataset:
     return Dataset([Market("m", date(2026, 5, 1), DECIDE)], [Quote(quote_ts, "m", mid)], [],
-                   [Outcome("m", datetime(2026, 5, 1, 23, tzinfo=timezone.utc), True)])
+                   [Outcome("m", datetime(2026, 5, 1, 23, tzinfo=timezone.utc), won)])
 
 
 def test_quote_age_boundary(lab):
@@ -490,3 +492,75 @@ def test_split_change_is_refused_by_run(tmp_path, edge_world):
     run(buy_every_yes, edge_world, hypothesis="H7.fresh", split="train", sealed=moved, registry=reg)  # its own family
     run(buy_every_yes, edge_world, hypothesis="H0.synthetic", split="train", sealed=first, registry=reg)
     assert reg.counts() == {"H0": 2, "H7": 1}
+
+
+# ---- pinning what review 07's surviving mutations changed ----
+
+def test_no_fill_is_priced_at_one_minus_the_yes_mid(lab):
+    world = one_market(DECIDE - timedelta(hours=1), mid=0.30, won=False)  # Yes mid 0.30, and No won
+    r = run(buy_every_no, world, hypothesis="H0.synthetic", split="train", **lab)
+    [b] = r.bets
+    # No mid 1 - 0.30 = 0.70; plus 2c is 0.72; fee 0.01 × 0.72 × 0.28 = 0.002016; cost 0.722016 a share
+    assert b["side"] == "no" and b["mid"] == pytest.approx(0.70) and b["won"]
+    assert b["cost"] == pytest.approx(0.722016, abs=1e-12)
+    assert b["profit"] == pytest.approx(2.0 / 0.722016 - 2.0, abs=1e-12)
+
+
+def test_fill_refuses_bad_side_and_missing_quote(lab):
+    with pytest.raises(OrderError, match="side"):
+        run(OnSide("maybe"), one_market(DECIDE - timedelta(hours=1)), hypothesis="H0.synthetic", split="train",
+            **lab)
+    quoted_later = one_market(DECIDE + timedelta(minutes=1))  # its only quote comes after the decision
+    with pytest.raises(OrderError, match="no quote"):
+        run(OnSide("yes"), quoted_later, hypothesis="H0.synthetic", split="train", **lab)
+
+
+def test_placebo_is_reproducible_across_runs(lab, edge_world):
+    a = run(SignalEdge(), edge_world, hypothesis="H0.synthetic", split="train", **lab)
+    b = run(SignalEdge(), edge_world, hypothesis="H0.synthetic", split="train", **lab)
+    assert a.placebo_bets == b.placebo_bets > 0
+    assert a.placebo_profit_per_bet == b.placebo_profit_per_bet
+
+
+def test_fingerprint_covers_every_table():
+    w = make_world(days=3, markets_per_day=2, seed=7)
+    base = fingerprint(w)
+    changed = [
+        Dataset([replace(w.markets[0], decide_at=w.markets[0].decide_at + timedelta(seconds=1))] + list(w.markets[1:]),
+                w.quotes, w.signals, w.outcomes),
+        Dataset(w.markets, [replace(w.quotes[0], mid=w.quotes[0].mid + 0.01)] + list(w.quotes[1:]), w.signals,
+                w.outcomes),
+        Dataset(w.markets, w.quotes, [replace(w.signals[0], value=w.signals[0].value + 0.01)] + list(w.signals[1:]),
+                w.outcomes),
+        Dataset(w.markets, w.quotes, w.signals,
+                [replace(w.outcomes[0], won=not w.outcomes[0].won)] + list(w.outcomes[1:])),
+    ]
+    prints = [fingerprint(d) for d in changed]
+    assert base not in prints and len(set(prints)) == 4
+    assert fingerprint(Dataset(w.markets, w.quotes, w.signals, w.outcomes)) == base
+
+
+def test_bar_counts_only_its_family(lab, edge_world):
+    reg = lab["registry"]
+    for h in ("H5", "H5.a", "H6"):
+        reg.append(hypothesis=h, strategy="s", params={}, split="train", fingerprint="x", costs={}, n_bets=0,
+                   headline={})
+    r = run(SignalEdge(), edge_world, hypothesis="H0.synthetic", split="train", **lab)
+    assert r.n_trials == 1 and r.bar.p_max == pytest.approx(0.05)
+    assert reg.passes(r.trial_id)
+    assert reg.counts() == {"H5": 2, "H6": 1, "H0": 1}
+
+
+def test_headline_and_report_agree(lab, edge_world):
+    for strategy in (SignalEdge(), buy_every_yes):  # an informative placebo, and one that isn't
+        r = run(strategy, edge_world, hypothesis="H0.synthetic", split="train", **lab)
+        h = lab["registry"].trials()[-1]["headline"]
+        assert h == r.headline
+        assert h["placebo_informative"] is r.placebo_informative
+        assert (h["placebo_problem"], h["unsettled"], h["stale"], h["never_open"]) == (
+            r.placebo_problem, r.unsettled, r.stale, r.never_open)
+        assert (h["p_value"], h["bar_p_max"], h["n_weeks"]) == (r.p_value, r.bar.p_max, r.n_weeks)
+        assert (h["profit_per_bet"], h["placebo_profit_per_bet"], h["break_even"]) == (
+            r.profit_per_bet, r.placebo_profit_per_bet, r.break_even)
+    informative = [t["headline"]["placebo_informative"] for t in lab["registry"].trials()]
+    assert informative == [True, False]

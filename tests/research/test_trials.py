@@ -280,3 +280,14 @@ def test_lock_is_released_when_a_writer_dies(tmp_path):
     assert p.exitcode == 1
     assert lock.exists()  # the side file stays behind, and doesn't block
     assert add(TrialRegistry(path))["trial_id"] == "T00001"
+
+
+def test_verify_rejects_a_line_without_prev(tmp_path):
+    path = tmp_path / "trials.jsonl"
+    reg = TrialRegistry(path)
+    add(reg)
+    rec = json.loads(path.read_text(encoding="utf-8"))
+    del rec["prev"]  # the first line's prev is "", and a missing one isn't the same thing
+    path.write_text(json.dumps(rec, sort_keys=True) + "\n", encoding="utf-8")
+    with pytest.raises(RegistryError, match="line 1"):
+        reg.verify()

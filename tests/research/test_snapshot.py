@@ -127,3 +127,10 @@ def test_quotes_outside_0_1_are_refused():
         with pytest.raises(ValueError, match="between 0 and 1"):
             Dataset([a], [Quote(T, "a", mid)], [], [])
     assert Dataset([a], [Quote(T, "a", 0.001), Quote(T + TICK, "a", 0.999)], [], []).quotes
+
+
+def test_asking_up_to_exactly_t_is_fine():
+    v = view()
+    assert [q.mid for q in v.quotes("a", until=T)] == [0.40, 0.41]
+    assert [s.value for s in v.signals("a", "forecast", until=T)] == [0.6, 0.61]
+    assert [o.market_id for o in v.resolved(until=T)] == ["b"]
