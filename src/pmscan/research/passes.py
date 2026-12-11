@@ -14,9 +14,11 @@ import copy
 import io
 import math
 import multiprocessing
+import os
 import pickle
 import traceback
 import types
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from multiprocessing.connection import wait
@@ -24,6 +26,7 @@ from multiprocessing.connection import wait
 from pmscan.research.strategy import Costs, Dataset, Order, OrderError, Outcome, Strategy, View
 
 SIDES = ("yes", "no")
+HASH_SEED = 0  # every isolated pass hashes strings the same way, so set and dict order repeat between passes
 _WHERE = ("A fresh interpreter imports the strategy by name: define it in a .py module, and run scripts under "
           "`if __name__ == \"__main__\":`. Code piped into python, or a strategy defined in a notebook, can't be "
           "imported that way; there, import the strategy from a module, or pass isolate=False.")
@@ -195,6 +198,22 @@ def _child(conn, blob: bytes, data: Dataset, bettable: frozenset[str], costs: Co
     conn.close()
 
 
+@contextmanager
+def _fixed_hash_seed():
+    """PYTHONHASHSEED for the passes started inside, restored after. Each fresh interpreter otherwise hashes strings
+    with a random seed, so a set of market ids iterates in a different order in the real pass and the placebo (a
+    false "broken placebo") and in every trial (a pass that can't be reproduced)."""
+    before = os.environ.get("PYTHONHASHSEED")
+    os.environ["PYTHONHASHSEED"] = str(HASH_SEED)
+    try:
+        yield
+    finally:
+        if before is None:
+            os.environ.pop("PYTHONHASHSEED", None)
+        else:
+            os.environ["PYTHONHASHSEED"] = before
+
+
 def _isolated_passes(blob: bytes, worlds: list[Dataset], bettable: frozenset[str], costs: Costs,
                      max_quote_age: timedelta) -> list[Pass]:
     """Each pass in its own spawned process, all at once. The parent reads whichever pass has something to say and
@@ -202,16 +221,18 @@ def _isolated_passes(blob: bytes, worlds: list[Dataset], bettable: frozenset[str
     ctx = multiprocessing.get_context("spawn")
     procs, conns, done = [], [], False
     try:
-        for world in worlds:
-            recv, send = ctx.Pipe(duplex=False)
-            proc = ctx.Process(target=_child, args=(send, blob, world, bettable, costs, max_quote_age), daemon=True)
-            try:
-                proc.start()
-            except (BrokenPipeError, EOFError) as e:
-                raise ChildProcessError(f"a fresh interpreter couldn't start ({e}). {_WHERE}") from e
-            send.close()
-            procs.append(proc)
-            conns.append(recv)
+        with _fixed_hash_seed():
+            for world in worlds:
+                recv, send = ctx.Pipe(duplex=False)
+                proc = ctx.Process(target=_child, args=(send, blob, world, bettable, costs, max_quote_age),
+                                   daemon=True)
+                try:
+                    proc.start()
+                except (BrokenPipeError, EOFError) as e:
+                    raise ChildProcessError(f"a fresh interpreter couldn't start ({e}). {_WHERE}") from e
+                send.close()
+                procs.append(proc)
+                conns.append(recv)
         fills: list[list[Fill]] = [[] for _ in worlds]
         stale, reads = [0] * len(worlds), [0] * len(worlds)
         waiting = {conn: i for i, conn in enumerate(conns)}

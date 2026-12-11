@@ -1,6 +1,7 @@
 """State outside the strategy object (class attributes, module globals, closures) must not carry from one pass to
 the next, or from one trial to the next. By default each pass runs in a fresh interpreter."""
 
+import os
 from datetime import date
 
 import pytest
@@ -107,6 +108,18 @@ def test_past_fills_cannot_be_rewritten(lab, world):
     inside = run(rs.FillRewriter(), world, hypothesis="H0.synthetic", split="train", isolate=False, **lab)
     assert {b["side"] for b in inside.bets} == {"yes", "no"}
     assert "the strategy can alter fills" in "\n".join(inside.lines())
+
+
+def test_isolated_passes_use_a_fixed_hash_seed(lab, world):
+    # review 09, G: with a random seed per interpreter the two passes picked different markets from the same set
+    before = os.environ.get("PYTHONHASHSEED")
+    a = run(rs.SetOrder(), world, hypothesis="H0.synthetic", split="train", **lab)
+    b = run(rs.SetOrder(), world, hypothesis="H0.synthetic", split="train", **lab)
+    assert os.environ.get("PYTHONHASHSEED") == before  # restored for the rest of the process
+    assert a.n_bets == 80 * 3
+    assert a.placebo_problem is None and b.placebo_problem is None
+    assert a.bets == b.bets
+    assert [t["hash_seed"] for t in lab["registry"].trials()] == [0, 0]
 
 
 def test_instance_state_starts_fresh_each_pass(lab, world):

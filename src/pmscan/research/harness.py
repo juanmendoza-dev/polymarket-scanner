@@ -30,7 +30,7 @@ import numpy as np
 from scipy.stats import t as student_t
 
 from pmscan.research.holdout import DEFAULT_SPLIT, SealedSplit
-from pmscan.research.passes import Fill, Pass, check_holds_no_data, pickled, run_passes
+from pmscan.research.passes import HASH_SEED, Fill, Pass, check_holds_no_data, pickled, run_passes
 from pmscan.research.strategy import Costs, Dataset, Strategy
 from pmscan.research.trials import ALPHA, DEFAULT_PATH, DONE, Bar, TrialRegistry, family_of, significance_bar
 from pmscan.weather.diagnostics import CURVE_COSTS, break_even
@@ -402,6 +402,7 @@ def run(strategy: Strategy, data: Dataset, *, hypothesis: str, split: str, seale
         max_quote_age=max_quote_age.total_seconds(), isolated=isolate, alpha=ALPHA, placebo_seed=PLACEBO_SEED,
         split_path=str(sealed.split_path.resolve()), split_sha=sealed.split_sha, source_sha=source_sha(strategy),
         p_simulation={"draws": SIM_DRAWS, "hits": SIM_HITS, "seed": SIM_SEED},
+        hash_seed=HASH_SEED if isolate else None,  # in process, whatever this interpreter started with
     )
     try:
         report = _evaluate(strategy, blob, visible, bettable, costs, max_quote_age, trial, registry, name)

@@ -173,6 +173,15 @@ class FillRewriter:
         return [Order(m.market_id, "no", 2.0) for m in view.open_markets() if m.decide_at == view.t]
 
 
+class SetOrder:
+    """Reads no signals. At each decision it bets Yes on the first three markets of a set of ids; a set of strings
+    iterates in an order that depends on the interpreter's hash seed (review 09, G)."""
+
+    def __call__(self, view):
+        ids = {m.market_id for m in view.open_markets() if m.decide_at == view.t}
+        return [Order(i, "yes", 2.0) for i in list(ids)[:3]]
+
+
 # ---- single orders, for checking how one fill is priced or refused ----
 
 def buy_every_no(view):
