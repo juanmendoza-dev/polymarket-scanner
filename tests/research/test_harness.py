@@ -10,7 +10,7 @@ from datetime import date, datetime, timedelta, timezone
 import pytest
 
 from pmscan.research.harness import DEFAULT_PATH, fingerprint, one_sided_p, p_value, run, shuffle_signals
-from pmscan.research.holdout import DEFAULT_SPLIT, SealedSplit, SplitSpec, fix_split
+from pmscan.research.holdout import DEFAULT_SPLIT, EmbargoWarning, SealedSplit, SplitSpec, fix_split
 from pmscan.research.strategy import Costs, Dataset, LookaheadError, Market, Order, OrderError, Outcome, Quote
 from pmscan.research.synthetic import SignalEdge, buy_every_yes, make_world
 from pmscan.research.trials import RegistryError, TrialRegistry
@@ -252,7 +252,8 @@ def sentinel_world() -> Dataset:
 
 @pytest.mark.parametrize("split", ["train", "validation"])
 def test_no_holdout_row_reaches_a_strategy(tmp_path, split):
-    fix_split(INTERLEAVED, tmp_path / "split.json")
+    with pytest.warns(EmbargoWarning):  # interleaved weeks with no embargo days
+        fix_split(INTERLEAVED, tmp_path / "split.json")
     sealed = SealedSplit(tmp_path / "split.json", tmp_path / "UNLOCK_HOLDOUT", tmp_path / "access.jsonl")
     world = sentinel_world()
     all_ids = [m.market_id for m in world.markets]

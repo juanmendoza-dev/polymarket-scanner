@@ -186,16 +186,45 @@ def _child(conn, blob: bytes, data: Dataset, bettable: frozenset[str], costs: Co
     the parent holds."""
     try:
         strategy = pickle.loads(blob)
+        conn.send(("loaded",))
         for made, stale, reads in decisions(strategy, data, bettable, costs, max_quote_age):
             conn.send(("step", made, stale, reads))
         result = ("done",)
     except BaseException as e:
-        result = ("raised", e, traceback.format_exc())
-    try:
-        conn.send(result)
-    except Exception:  # an exception that can't be pickled
-        conn.send(("raised", RuntimeError(f"{type(result[1]).__name__}: {result[1]}"), result[2]))
+        # sent as bytes, so an exception the parent can't rebuild doesn't break the message carrying it
+        result = ("raised", _exception_bytes(e), _summary(e), traceback.format_exc())
+    conn.send(result)
     conn.close()
+
+
+def _exception_bytes(e: BaseException) -> bytes | None:
+    try:
+        return pickle.dumps(e)
+    except Exception:
+        return None
+
+
+def _summary(e: BaseException) -> str:
+    try:
+        return f"{type(e).__name__}: {e}"
+    except Exception:
+        return type(e).__name__
+
+
+def _rebuilt(blob: bytes | None, summary: str, tb: str, which: str) -> BaseException:
+    """The exception a pass raised, rebuilt in this process with the pass's traceback added as a note. One that
+    can't be rebuilt (it can't be pickled, or its __init__ wants other arguments) becomes a ChildProcessError
+    that names it."""
+    error, why = None, "it can't be pickled"
+    if blob is not None:
+        try:
+            error = pickle.loads(blob)
+        except Exception as e:
+            why = f"rebuilding it raised {type(e).__name__}: {e}"
+    if not isinstance(error, BaseException):
+        error = ChildProcessError(f"{which} raised {summary}, which can't be rebuilt in this process ({why})")
+    error.add_note(f"raised in {which}, in a fresh interpreter:\n{tb}")
+    return error
 
 
 @contextmanager
@@ -233,28 +262,33 @@ def _isolated_passes(blob: bytes, worlds: list[Dataset], bettable: frozenset[str
                 send.close()
                 procs.append(proc)
                 conns.append(recv)
+        names = (["the real pass", "the placebo pass"] if len(worlds) == 2
+                 else [f"pass {i + 1}" for i in range(len(worlds))])
         fills: list[list[Fill]] = [[] for _ in worlds]
-        stale, reads = [0] * len(worlds), [0] * len(worlds)
+        stale, reads, loaded = [0] * len(worlds), [0] * len(worlds), [False] * len(worlds)
         waiting = {conn: i for i, conn in enumerate(conns)}
         while waiting:
-            for conn in wait(list(waiting)):
+            for conn in wait(list(waiting)):  # whichever pass is ready, so a failing one stops the others at once
                 i = waiting[conn]
                 try:
                     msg = conn.recv()
                 except EOFError:
                     procs[i].join()
-                    raise ChildProcessError(f"an isolated pass died without a result (exit code "
-                                            f"{procs[i].exitcode}). {_WHERE}") from None
+                    cause = ("It had loaded the strategy, so it was killed, crashed or called os._exit while running "
+                             "it." if loaded[i] else f"It was killed, or couldn't load the strategy. {_WHERE}")
+                    raise ChildProcessError(f"{names[i]} died without a result (exit code {procs[i].exitcode}). "
+                                            f"{cause}") from None
                 if msg[0] == "step":
                     fills[i] += msg[1]
                     stale[i] += msg[2]
                     reads[i] += msg[3]
+                elif msg[0] == "loaded":
+                    loaded[i] = True
                 elif msg[0] == "done":
                     del waiting[conn]
                 else:
-                    _, value, tb = msg
-                    value.add_note(f"raised in the isolated pass:\n{tb}")
-                    raise value
+                    _, blob_e, summary, tb = msg
+                    raise _rebuilt(blob_e, summary, tb, names[i])
         done = True
         return [Pass(f, r, s) for f, r, s in zip(fills, reads, stale)]
     finally:

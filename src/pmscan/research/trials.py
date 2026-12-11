@@ -19,6 +19,7 @@ staying behind is harmless.
 
 import hashlib
 import json
+import numbers
 import os
 import re
 import subprocess
@@ -334,10 +335,10 @@ def benjamini_hochberg(pvalues: list[float], q: float = 0.05) -> list[bool]:
     m: every pre-registered cell is a test, whether or not it produced a number."""
     m = len(pvalues)
     valid = [_is_p(p) for p in pvalues]
-    order = sorted(range(m), key=lambda i: (not valid[i], pvalues[i] if valid[i] else 0.0, i))
+    order = sorted(range(m), key=lambda i: (not valid[i], float(pvalues[i]) if valid[i] else 0.0, i))
     k = 0
     for rank, i in enumerate(order, start=1):
-        if valid[i] and pvalues[i] <= rank / m * q:
+        if valid[i] and float(pvalues[i]) <= rank / m * q:
             k = rank
     passed = [False] * m
     for i in order[:k]:
@@ -346,4 +347,5 @@ def benjamini_hochberg(pvalues: list[float], q: float = 0.05) -> list[bool]:
 
 
 def _is_p(p) -> bool:
-    return isinstance(p, (int, float)) and not isinstance(p, bool) and 0.0 <= p <= 1.0  # False for NaN
+    """A number from 0 to 1, including numpy floats (as numbers.Real). NaN, bools and anything else are not."""
+    return isinstance(p, numbers.Real) and not isinstance(p, bool) and 0.0 <= float(p) <= 1.0  # False for NaN
