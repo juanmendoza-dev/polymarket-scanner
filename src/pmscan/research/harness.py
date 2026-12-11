@@ -9,8 +9,8 @@ What `run` does, in order:
    `max_quote_age` isn't filled and is counted as stale.
 3. Only after every decision is made, settles the fills against the outcomes.
 4. Reports profit per bet, a date-clustered and a week-block bootstrap range (the weather package's), a one-sided
-   p-value, the larger of a t on ISO-week totals and a simulation of no-edge bets (none below MIN_WEEKS weeks), a
-   placebo with the signals shuffled within each date, a break-even added cost curve, and the trial count.
+   p-value, the larger of a t on ISO-week totals and a simulation of no-edge bets whose weeks share a shock (none
+   below MIN_WEEKS weeks), a placebo with the signals shuffled within each date, a break-even added cost curve, and the trial count.
 5. Logs the trial: a start line before the strategy sees any data, and a finish line with the result, or with the
    exception that ended the run. There is no way to run without logging, and a run that fails still counts.
 """
@@ -27,6 +27,8 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 import numpy as np
+from scipy.stats import f as f_dist
+from scipy.stats import norm
 from scipy.stats import t as student_t
 
 from pmscan.research.holdout import DEFAULT_SPLIT, SealedSplit
@@ -43,6 +45,10 @@ MIN_WEEKS = 8  # with bets in fewer ISO weeks than this there is no p-value, and
 SIM_DRAWS = 20_000  # most no-edge samples per simulated p-value; it can't go below 1 / SIM_DRAWS (0.00005)
 SIM_HITS = 50  # the simulation stops once this many samples reach the observed t
 SIM_SEED = 0
+WEEK_ICC_LEVEL = 0.90  # the week shock is sized at this upper confidence bound of the within-week correlation
+MAX_RHO = 0.95  # the largest latent correlation the week shock can have
+_COST_BUCKET = 0.005  # costs are grouped to this width when week_rho counts pairs of bets
+_GL_NODES, _GL_WEIGHTS = np.polynomial.legendre.leggauss(24)
 
 
 def fingerprint(data: Dataset) -> str:
@@ -179,38 +185,129 @@ def _week_t(profits: np.ndarray, onehot: np.ndarray, n_g: np.ndarray) -> np.ndar
         return mean / se
 
 
-def simulated_p(bets: list[dict], seed: int = SIM_SEED) -> float:
+def _week_columns(bets: list[dict]) -> tuple[np.ndarray, int]:
+    """Each bet's ISO week as a column number, and how many weeks there are."""
+    index: dict = {}
+    by_target: dict = {}  # many bets share a date; work out each date's week once
+    cols = np.array([by_target[b["target"]] if b["target"] in by_target else
+                     by_target.setdefault(b["target"], index.setdefault(week_of(b["target"]), len(index)))
+                     for b in bets], dtype=int)
+    return cols, len(index)
+
+
+def week_icc(bets: list[dict], level: float = WEEK_ICC_LEVEL) -> tuple[float, float]:
+    """How much the bets of one ISO week win or lose together: the intraclass correlation of `won - cost` within
+    weeks (the one-way ANOVA estimator), and its one-sided upper confidence bound at `level` (from the F
+    distribution of the between- and within-week mean squares). Both are 0 or more; (0, 0) when no week has two bets.
+
+    The estimate is centred on the sample's own win rate, so an edge doesn't hide or fake a correlation. It is low in
+    exactly the samples that pass by luck when weeks do move together: weeks that all look alike are what makes the t
+    large. So the simulation uses the bound, which is widest when there are few weeks, not the estimate."""
+    cols, g = _week_columns(bets)
+    n = len(bets)
+    if g < 2 or n <= g:
+        return 0.0, 0.0
+    resid = np.array([float(bool(b["won"])) - float(b["cost"]) for b in bets])
+    n_g = np.bincount(cols, minlength=g).astype(float)
+    means = np.bincount(cols, weights=resid, minlength=g) / n_g
+    msb = float((n_g * (means - resid.mean()) ** 2).sum()) / (g - 1)
+    msw = float(((resid - means[cols]) ** 2).sum()) / (n - g)
+    if not msw > 0:  # every week all alike inside: as correlated as it gets, or nothing varies at all
+        return (1.0, 1.0) if msb > 0 else (0.0, 0.0)
+    n0 = (n - float((n_g ** 2).sum()) / n) / (g - 1)  # the average week size, for unequal weeks
+    f_obs = msb / msw
+    f_high = f_obs / float(f_dist.ppf(1 - level, g - 1, n - g))
+    return max(0.0, (f_obs - 1) / (f_obs + n0 - 1)), max(0.0, (f_high - 1) / (f_high + n0 - 1))
+
+
+def week_rho(bets: list[dict], icc: float) -> float:
+    """The latent correlation of the simulation's week shock that gives these bets a within-week correlation of
+    `icc`, at most MAX_RHO.
+
+    In the shock model, bet i wins when sqrt(rho)·Z_week + sqrt(1 − rho)·e_i < Φ⁻¹(cost_i), with Z and e standard
+    normal: it still wins with probability exactly its cost, and bets in a week share Z. Two bets i and j in a week
+    then have covariance Φ₂(a_i, a_j; rho) − cost_i·cost_j, which is the integral of the bivariate normal density
+    from 0 to rho. The rho returned makes the average covariance over every pair of bets in the same week, divided by
+    the average variance cost·(1 − cost), equal `icc`. Pairs are counted with costs grouped to _COST_BUCKET."""
+    if not icc > 0:
+        return 0.0
+    cols, g = _week_columns(bets)
+    cost = np.array([float(b["cost"]) for b in bets])
+    steps = round(1 / _COST_BUCKET)
+    key = np.clip(np.round(cost / _COST_BUCKET).astype(int), 1, steps - 1)
+    levels, which = np.unique(key, return_inverse=True)
+    counts = np.zeros((g, len(levels)))
+    np.add.at(counts, (cols, which), 1.0)
+    pairs = counts.T @ counts - np.diag(counts.sum(axis=0))  # pairs of different bets in the same week
+    if not pairs.sum() > 0:
+        return 0.0
+    i, j = np.nonzero(pairs)
+    weight = pairs[i, j] / pairs.sum()
+    h, k = norm.ppf(levels[i] * _COST_BUCKET), norm.ppf(levels[j] * _COST_BUCKET)
+    variance = float((cost * (1 - cost)).mean())
+
+    def icc_at(rho: float) -> float:
+        r = (rho / 2 * (_GL_NODES + 1))[:, None]  # Gauss-Legendre nodes on [0, rho]
+        density = np.exp(-(h * h - 2 * r * h * k + k * k) / (2 * (1 - r * r))) / (2 * np.pi * np.sqrt(1 - r * r))
+        covariance = rho / 2 * (_GL_WEIGHTS[:, None] * density).sum(axis=0)
+        return float((weight * covariance).sum()) / variance
+
+    if icc_at(MAX_RHO) <= icc:
+        return MAX_RHO
+    low, high = 0.0, MAX_RHO
+    for _ in range(30):
+        mid = (low + high) / 2
+        low, high = (mid, high) if icc_at(mid) < icc else (low, mid)
+    return high
+
+
+def week_shock(bets: list[dict]) -> dict:
+    """The within-week correlation of the bets (estimate and upper bound) and the latent rho the simulation uses."""
+    icc, bound = week_icc(bets)
+    return {"icc": icc, "icc_bound": bound, "rho": week_rho(bets, bound)}
+
+
+def simulated_p(bets: list[dict], seed: int = SIM_SEED, rho: float = 0.0) -> float:
     """p-value for "profit per bet > 0" from simulated no-edge samples: the share of samples whose week-total t
     (the statistic of one_sided_p) is at least the observed one.
 
-    In a sample each bet wins with probability equal to its cost per share, independently, so with no edge its
-    expected profit is exactly 0: the boundary of "profit per bet <= 0". The payoffs keep their real shape, so a
-    favourite (+5c most of the time, -$1 now and then) is judged against its own lopsided tail, which the t's
-    textbook tail misses. Samples are drawn until SIM_HITS of them reach the observed t, then p = SIM_HITS / drawn;
-    if fewer do within SIM_DRAWS - 1 samples, p = (hits + 1) / SIM_DRAWS (Besag and Clifford's sequential Monte
-    Carlo p-value: valid, and quick when p is large). So p is never below 1 / SIM_DRAWS. Ties count against the
-    strategy. Seeded, so a run gives the same p every time. Bets need target, won, cost and size."""
-    if len({week_of(b["target"]) for b in bets}) < 2:
+    In a sample each bet wins with probability equal to its cost per share, so with no edge its expected profit is
+    exactly 0: the boundary of "profit per bet <= 0". The payoffs keep their real shape, so a favourite (+5c most of
+    the time, -$1 now and then) is judged against its own lopsided tail, which the t's textbook tail misses. With
+    rho = 0 bets win independently; with rho > 0 the bets of a week share a shock of that latent correlation (see
+    week_rho), and still win with probability equal to their cost. Samples are drawn until SIM_HITS of them reach
+    the observed t, then p = SIM_HITS / drawn; if fewer do within SIM_DRAWS - 1 samples, p = (hits + 1) / SIM_DRAWS
+    (Besag and Clifford's sequential Monte Carlo p-value: valid, and quick when p is large). So p is never below
+    1 / SIM_DRAWS. Ties count against the strategy. Seeded, so a run gives the same p every time. Bets need target,
+    won, cost and size."""
+    if not 0 <= rho < 1:
+        raise ValueError(f"rho must be from 0 up to 1, got {rho!r}")
+    cols, g = _week_columns(bets)
+    if g < 2:
         return math.nan
     cost = np.array([b["cost"] for b in bets], dtype=float)
     size = np.array([b["size"] for b in bets], dtype=float)
     won = np.array([bool(b["won"]) for b in bets])
     payout = size / cost  # what a winning bet pays back, as settle() has it
-    index: dict = {}
-    cols = [index.setdefault(week_of(b["target"]), len(index)) for b in bets]
-    onehot = np.zeros((len(bets), len(index)))
+    onehot = np.zeros((len(bets), g))
     onehot[np.arange(len(bets)), cols] = 1.0
     n_g = onehot.sum(axis=0)
     observed = float(_week_t(payout * won - size, onehot, n_g))
     if not math.isfinite(observed):
         return math.nan
     floor = observed - 1e-9 * max(1.0, abs(observed))  # within rounding of the observed t counts as reaching it
+    threshold = norm.ppf(cost)
     rng = np.random.default_rng(seed)
     drawn = hits = 0
     batch = 64
     while drawn < SIM_DRAWS - 1:
         k = min(batch, SIM_DRAWS - 1 - drawn, max(1, 2_000_000 // len(bets)))  # at most ~16MB of draws at once
-        t = _week_t((rng.random((k, len(bets))) < cost) * payout - size, onehot, n_g)
+        if rho > 0:
+            shared = rng.standard_normal((k, g))[:, cols]
+            wins = math.sqrt(rho) * shared + math.sqrt(1 - rho) * rng.standard_normal((k, len(bets))) < threshold
+        else:
+            wins = rng.random((k, len(bets))) < cost
+        t = _week_t(wins * payout - size, onehot, n_g)
         reached = np.cumsum(~(t < floor))  # NaN (no spread in a sample) counts against the strategy too
         if hits + reached[-1] >= SIM_HITS:
             return SIM_HITS / (drawn + int(np.argmax(hits + reached >= SIM_HITS)) + 1)
@@ -221,16 +318,17 @@ def simulated_p(bets: list[dict], seed: int = SIM_SEED) -> float:
 
 
 def _larger(p_t: float, p_sim: float) -> float:
-    """The p `run` judges by: the larger of the two, or NaN when the t has none. The simulation holds the error rate
-    for skewed payoffs with independent bets; the t allows for bets in one week moving together."""
+    """The p `run` judges by: the larger of the two, or NaN when the t has none. The t allows for bets in one week
+    moving together but misses skew when weeks are few; the simulation keeps the payoffs' skew and gives the weeks a
+    shared shock sized from the upper bound of their correlation."""
     return math.nan if math.isnan(p_t) else max(p_t, p_sim)
 
 
 def p_value(bets: list[dict]) -> float:
-    """The larger of one_sided_p (t on week totals) and simulated_p (no-edge samples). This is what `run` reports
-    and judges, above MIN_WEEKS weeks."""
+    """The larger of one_sided_p (t on week totals) and simulated_p (no-edge samples, with the week shock of
+    week_shock). This is what `run` reports and judges, above MIN_WEEKS weeks."""
     p_t = one_sided_p(bets)
-    return _larger(p_t, simulated_p(bets) if not math.isnan(p_t) else math.nan)
+    return _larger(p_t, simulated_p(bets, rho=week_shock(bets)["rho"]) if not math.isnan(p_t) else math.nan)
 
 
 @dataclass(frozen=True)
@@ -249,6 +347,8 @@ class Report:
     p_value: float  # the larger of the two below; what the bar is checked against
     p_week_t: float  # t on ISO-week totals
     p_simulated: float  # share of simulated no-edge samples with a t at least as large
+    week_icc: tuple[float, float]  # within-week correlation of the bets: estimate, and the upper bound the shock uses
+    sim_rho: float  # latent correlation of the simulation's week shock
     bar: Bar
     placebo_bets: int
     placebo_profit_per_bet: float | None
@@ -299,7 +399,9 @@ class Report:
         if self.n_weeks < MIN_WEEKS:
             p_text = f"n/a: too few weeks to judge ({self.n_weeks} of the {MIN_WEEKS} needed)"
         else:
-            p_text = f"{self.p_value:.4g} (t {self.p_week_t:.4g}, simulated {self.p_simulated:.4g})"
+            p_text = (f"{self.p_value:.4g} (t {self.p_week_t:.4g}, simulated {self.p_simulated:.4g} with a week shock "
+                      f"of latent correlation {self.sim_rho:.3g}, from the {WEEK_ICC_LEVEL:.0%} upper bound "
+                      f"{self.week_icc[1]:.3g} of the within-week correlation; estimate {self.week_icc[0]:.3g})")
 
         def pct(x):
             return "n/a" if x is None else f"{x * 100:+.2f}%"
@@ -412,7 +514,8 @@ def run(strategy: Strategy, data: Dataset, *, hypothesis: str, split: str, seale
         fingerprint=fingerprint(visible), costs={"added": costs.added, "fee_rate": costs.fee_rate},
         max_quote_age=max_quote_age.total_seconds(), isolated=isolate, alpha=ALPHA, placebo_seed=PLACEBO_SEED,
         split_path=str(sealed.split_path.resolve()), split_sha=sealed.split_sha, source_sha=source_sha(strategy),
-        p_simulation={"draws": SIM_DRAWS, "hits": SIM_HITS, "seed": SIM_SEED},
+        p_simulation={"draws": SIM_DRAWS, "hits": SIM_HITS, "seed": SIM_SEED, "method": "week shock",
+                      "icc_level": WEEK_ICC_LEVEL, "max_rho": MAX_RHO},
         hash_seed=HASH_SEED if isolate else None,  # in process, whatever this interpreter started with
     )
     try:
@@ -439,7 +542,8 @@ def _evaluate(strategy: Strategy, blob: bytes | None, visible: Dataset, bettable
     r_weeks = block_bootstrap_range(bets)
     n_weeks = weeks(bets)
     p_t = one_sided_p(bets) if n_weeks >= MIN_WEEKS else math.nan
-    p_sim = simulated_p(bets) if not math.isnan(p_t) else math.nan
+    shock = week_shock(bets)
+    p_sim = simulated_p(bets, rho=shock["rho"]) if not math.isnan(p_t) else math.nan
     p = _larger(p_t, p_sim)
     curve = cost_curve(fills, visible, costs.fee_rate)
     n_trials = registry.count(trial["hypothesis"])  # this trial included
@@ -454,6 +558,9 @@ def _evaluate(strategy: Strategy, blob: bytes | None, visible: Dataset, bettable
         "p_value": p,
         "p_week_t": p_t,
         "p_simulated": p_sim,
+        "week_icc": shock["icc"],
+        "week_icc_bound": shock["icc_bound"],
+        "sim_rho": shock["rho"],
         "bar_p_max": bar.p_max,
         "placebo_profit_per_bet": _per_bet(placebo_bets),
         "placebo_informative": informative,
@@ -469,6 +576,7 @@ def _evaluate(strategy: Strategy, blob: bytes | None, visible: Dataset, bettable
         trial_id=trial["trial_id"], hypothesis=trial["hypothesis"], strategy=name, split=trial["split"],
         n_bets=len(bets), staked=headline["staked"], profit=headline["profit"], profit_per_bet=per_bet,
         range_dates=r_dates, range_weeks=r_weeks, n_weeks=n_weeks, p_value=p, p_week_t=p_t, p_simulated=p_sim,
+        week_icc=(shock["icc"], shock["icc_bound"]), sim_rho=shock["rho"],
         bar=bar, placebo_bets=len(placebo_bets),
         placebo_profit_per_bet=headline["placebo_profit_per_bet"], placebo_informative=headline["placebo_informative"],
         placebo_problem=headline["placebo_problem"], unsettled=headline["unsettled"], stale=real.stale,

@@ -475,6 +475,41 @@ def test_null_holds_for_skewed_prices(lab):
     assert r.p_value > one_sided_p(r.bets)
 
 
+def week_clustered(seed: int, probs: tuple[float, float], weeks: int, price: float = 0.95) -> list[dict]:
+    """`weeks` ISO weeks of 20 $1 bets at `price`, no cost. Each week draws one true win probability, either of
+    `probs` with equal chance, and every bet that week wins with it: a weather regime the whole week shares."""
+    days = [date(2026, 4, 6) + timedelta(days=d) for d in range(weeks * 7)]  # a Monday
+    rng = random.Random(seed)
+    bets = []
+    for week in range(weeks):
+        q = probs[0] if rng.random() < 0.5 else probs[1]
+        for k in range(20):
+            won = rng.random() < q
+            bets.append({"target": days[7 * week + k % 7], "won": won, "cost": price, "size": 1.0,
+                         "profit": won / price - 1.0})
+    return bets
+
+
+def test_null_holds_for_week_clustered_prices():
+    """Review 11, A2: no edge, since a week at 0.99 and a week at 0.91 average to the price of 0.95, but the bets of a
+    week win or lose together. The simulation of independent bets and the t each cover one of skew and week
+    correlation, and neither covers both: at these bars about twice as many nulls passed as should have."""
+    seeds = 6000
+    rejected = {0.005: 0, 0.001: 0}
+    for seed in range(seeds):
+        p = p_value(week_clustered(seed, (0.99, 0.91), weeks=16))
+        for alpha in rejected:
+            rejected[alpha] += p <= alpha
+    for alpha, n in rejected.items():
+        limit = seeds * (1.5 * alpha + 2 * math.sqrt(alpha * (1 - alpha) / seeds))
+        assert n <= limit, (alpha, n, limit)
+    # A real edge with the same week shocks is still found: 0.99 or 0.95, so 0.97 on average against the price. Not
+    # at 16 weeks, where even independent bets would be a coin flip, but at a year. A guard that refused every
+    # sample whose weeks are more spread out than independent bets would refuse these too.
+    found = sum(p_value(week_clustered(seed, (0.99, 0.95), weeks=52)) <= 0.05 for seed in range(50))
+    assert found >= 40, found
+
+
 def test_alpha_is_recorded(lab, edge_world):
     with pytest.raises(TypeError):
         run(SignalEdge(), edge_world, hypothesis="H0.synthetic", split="train", alpha=0.99, **lab)
