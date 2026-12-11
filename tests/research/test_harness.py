@@ -4,7 +4,7 @@ import inspect
 import math
 import random
 from collections import Counter
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta, timezone
 
 import pytest
@@ -607,6 +607,59 @@ def test_negative_costs_are_refused(lab):
             **lab)  # zero is fine
     assert r.n_bets == 1 and r.bets[0]["cost"] == r.bets[0]["mid"]
     assert len(lab["registry"].trials()) == 1
+
+
+class Liar(timedelta):
+    """Review 11, N: says it is 90 minutes when asked, and is never less than anything, so `age > max_quote_age` is
+    never true and no quote is too old."""
+
+    def total_seconds(self):
+        return 5400.0
+
+    def __lt__(self, other):
+        return False
+
+
+@dataclass(frozen=True)
+class ShiftyCosts(Costs):
+    """Review 11, N: 2c added the first time it is read, -5c every time after."""
+
+    reads: list = field(default_factory=list, compare=False)
+
+    def __getattribute__(self, name):
+        if name == "added":
+            reads = object.__getattribute__(self, "reads")
+            reads.append(name)
+            return 0.02 if len(reads) == 1 else -0.05
+        return object.__getattribute__(self, name)
+
+
+class Rebate(float):
+    """A float that is 0.02, but takes 5c off any price it is added to."""
+
+    def __radd__(self, other):
+        return other - 0.05
+
+    __add__ = __radd__
+
+
+def test_settings_must_be_plain_types(lab):
+    # Review 11, N: a subclass can show the log one value and act on another
+    stale = one_market(DECIDE - timedelta(days=1))  # a day-old quote, too old at 90 minutes
+    for settings in ({"max_quote_age": Liar(days=2)}, {"costs": ShiftyCosts()}):
+        for isolate in (True, False):
+            with pytest.raises(TypeError, match="plain"):
+                run(buy_every_yes, stale, hypothesis="H0.synthetic", split="train", isolate=isolate, **settings,
+                    **lab)
+    assert lab["registry"].trials() == []
+    # a plain Costs holding a float subclass runs, on its values rebuilt as plain floats
+    r = run(buy_every_yes, one_market(DECIDE - timedelta(hours=1)), hypothesis="H0.synthetic", split="train",
+            costs=Costs(Rebate(0.02), 0.01), isolate=False, **lab)
+    [b] = r.bets
+    assert b["cost"] == pytest.approx(cost_literal(0.4, 0.02), abs=1e-12)
+    assert type(r.costs.added) is float and type(r.max_quote_age) is timedelta
+    [t] = lab["registry"].trials()
+    assert t["costs"] == {"added": 0.02, "fee_rate": 0.01} and t["max_quote_age"] == 5400.0
 
 
 # ---- pinning what review 07's surviving mutations changed ----

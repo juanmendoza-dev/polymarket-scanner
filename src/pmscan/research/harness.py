@@ -367,8 +367,15 @@ def run(strategy: Strategy, data: Dataset, *, hypothesis: str, split: str, seale
     `sealed` and `registry` default to the repo's data/research files, wherever Python was started. Passing others
     is for tests; the report and the trial line then show the paths. The bar is always set at ALPHA."""
     family_of(hypothesis)  # a misspelt id would start a family of its own
-    if not isinstance(max_quote_age, timedelta) or max_quote_age < timedelta(0):
-        raise ValueError(f"max_quote_age must be a timedelta of zero or more, got {max_quote_age!r}")
+    # Plain values only, rebuilt here and used from here on: a subclass could show the log one value and act on
+    # another (review 11, N).
+    if type(max_quote_age) is not timedelta or type(costs) is not Costs:
+        raise TypeError(f"max_quote_age must be a plain timedelta and costs a plain Costs, got "
+                        f"{type(max_quote_age).__name__} and {type(costs).__name__}")
+    max_quote_age = timedelta(seconds=float(max_quote_age.total_seconds()))
+    costs = Costs(float(costs.added), float(costs.fee_rate))
+    if max_quote_age < timedelta(0):
+        raise ValueError(f"max_quote_age must be zero or more, got {max_quote_age!r}")
     if not all(math.isfinite(x) and x >= 0 for x in (costs.added, costs.fee_rate)):
         # every fill is a taker fill: a negative cost is a rebate it never gets, and makes a no-edge strategy pass
         raise ValueError(f"costs must be finite and zero or more, got added {costs.added!r}, fee_rate "
