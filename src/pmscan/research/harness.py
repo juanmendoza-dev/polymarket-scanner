@@ -30,7 +30,7 @@ import numpy as np
 from scipy.stats import t as student_t
 
 from pmscan.research.holdout import DEFAULT_SPLIT, SealedSplit
-from pmscan.research.passes import Fill, Pass, pickled, run_passes
+from pmscan.research.passes import Fill, Pass, check_holds_no_data, pickled, run_passes
 from pmscan.research.strategy import Costs, Dataset, Strategy
 from pmscan.research.trials import ALPHA, DEFAULT_PATH, DONE, Bar, TrialRegistry, family_of, significance_bar
 from pmscan.weather.diagnostics import CURVE_COSTS, break_even
@@ -381,7 +381,13 @@ def run(strategy: Strategy, data: Dataset, *, hypothesis: str, split: str, seale
     visible = data.restrict(visible_days)
     bettable = frozenset(m.market_id for m in visible.markets if m.day in bet_days)
     name = getattr(strategy, "name", None) or getattr(strategy, "__name__", None) or type(strategy).__name__
-    blob = pickled(strategy) if isolate else None  # refused before the trial starts: it never ran
+    # Refused before the trial starts (it never ran): a strategy that can't be sent to a fresh process, or that holds
+    # a Dataset or Outcome of its own. In-process, a dry run checks the second.
+    if isolate:
+        blob = pickled(strategy)
+    else:
+        check_holds_no_data(strategy)
+        blob = None
 
     # The trial counts from here, before the strategy sees anything (the registry refuses it first if the family ran
     # on another split): a run that raises, is interrupted or is killed still counts toward its family.

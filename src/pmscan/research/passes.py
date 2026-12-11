@@ -9,14 +9,16 @@ Nothing here logs a trial. Numbers from calling these functions directly don't c
 """
 
 import copy
+import io
 import math
 import multiprocessing
 import pickle
 import traceback
+import types
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from pmscan.research.strategy import Costs, Dataset, Order, OrderError, Strategy, View
+from pmscan.research.strategy import Costs, Dataset, Order, OrderError, Outcome, Strategy, View
 
 SIDES = ("yes", "no")
 _WHERE = ("A fresh interpreter imports the strategy by name: define it in a .py module, and run scripts under "
@@ -91,14 +93,73 @@ def decide(strategy: Strategy, data: Dataset, bettable: frozenset[str], costs: C
     return Pass(fills, reads, stale)
 
 
+class HeldDataError(TypeError):
+    """The strategy object carries data (a Dataset or Outcomes) of its own. Data reaches a strategy only through
+    the View, so a strategy built with the caller's data, holdout rows and all, is refused before the trial starts."""
+
+
+def _closure_contents(*parts) -> None:
+    """Stand-in for a closure in the in-process dry run, so pickling goes on into what the closure captured."""
+
+
+class _Discard:
+    def write(self, b) -> int:
+        return len(b)
+
+
+class _Guard(pickle.Pickler):
+    """Pickles a strategy, refusing any Dataset or Outcome inside it. With `closures`, it also looks into what
+    closures captured (they can't be sent to a fresh process, but the in-process dry run can check them)."""
+
+    def __init__(self, file, closures: bool = False):
+        super().__init__(file, protocol=pickle.HIGHEST_PROTOCOL)
+        self._closures = closures
+
+    def reducer_override(self, obj):
+        if isinstance(obj, (Dataset, Outcome)):
+            raise HeldDataError(
+                f"the strategy holds data of its own (a {type(obj).__name__}). Data reaches a strategy only through "
+                "the View, which keeps out what it may not see; a strategy built with the caller's data would carry "
+                "every row into the run, holdout rows included. Build it without data, and fit on view.resolved() "
+                "during the run")
+        if self._closures and isinstance(obj, types.FunctionType) and obj.__closure__:
+            cells = []
+            for c in obj.__closure__:
+                try:
+                    cells.append(c.cell_contents)
+                except ValueError:  # an empty cell
+                    pass
+            return _closure_contents, (tuple(cells), obj.__defaults__, obj.__kwdefaults__)
+        return NotImplemented
+
+
 def pickled(strategy: Strategy) -> bytes:
+    """The strategy as bytes for a fresh process. Raises HeldDataError if it holds a Dataset or Outcome, and
+    TypeError if it can't be pickled."""
+    buf = io.BytesIO()
     try:
-        return pickle.dumps(strategy)
+        _Guard(buf).dump(strategy)
+    except HeldDataError:
+        raise
     except (pickle.PicklingError, AttributeError, TypeError) as e:
         raise TypeError(
             f"the strategy can't be sent to a fresh process ({e}). Closures, lambdas and functions defined inside "
             "other functions can't be; define it at module level, or pass isolate=False (the report and the trial "
             "log then say isolated: false)") from e
+    return buf.getvalue()
+
+
+def check_holds_no_data(strategy: Strategy) -> None:
+    """The in-process mode's dry run of `pickled`: raises HeldDataError if the strategy, or what its closures
+    captured, holds a Dataset or Outcome. Anything else that stops pickling (a lock, a generator, a function defined
+    inside a closure's cell) is ignored, because an in-process run doesn't need to pickle; the check then stops
+    there. Module globals aren't looked at."""
+    try:
+        _Guard(_Discard(), closures=True).dump(strategy)
+    except HeldDataError:
+        raise
+    except Exception:
+        pass
 
 
 def _child(conn, blob: bytes, data: Dataset, bettable: frozenset[str], costs: Costs,

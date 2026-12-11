@@ -114,6 +114,17 @@ class StopsAfter:
         return out
 
 
+class CarriesData:
+    """Built with the caller's data, "to compare with similar past markets" (review 09, C). Whatever it was given,
+    holdout rows included, would travel into the pass with it."""
+
+    def __init__(self, history):
+        self.history = history
+
+    def __call__(self, view):
+        return []
+
+
 # ---- single orders, for checking how one fill is priced or refused ----
 
 def buy_every_no(view):

@@ -67,6 +67,24 @@ def test_placebo_with_no_bets_is_flagged(lab):
     assert t["isolated"] is False and t["headline"]["placebo_problem"] == r.placebo_problem
 
 
+def test_strategy_holding_a_dataset_is_refused(lab, world):
+    # review 09, C: refused in both modes, before the start line, so no trial is logged
+    outcomes = {"by_market": {o.market_id: o for o in world.outcomes}}
+    for isolate in (True, False):
+        for held in (world, outcomes):
+            with pytest.raises(TypeError, match="holds data of its own"):
+                run(rs.CarriesData(held), world, hypothesis="H0.synthetic", split="train", isolate=isolate, **lab)
+
+    def closure(view):  # in-process, the dry run also looks at what a closure captured
+        return [] if world is None else []
+
+    with pytest.raises(TypeError, match=r"holds data of its own \(a Dataset\)"):
+        run(closure, world, hypothesis="H0.synthetic", split="train", isolate=False, **lab)
+    assert lab["registry"].trials() == []
+    run(rs.CarriesData([1, 2]), world, hypothesis="H0.synthetic", split="train", isolate=False, **lab)  # plain values
+    assert len(lab["registry"].trials()) == 1
+
+
 def test_instance_state_starts_fresh_each_pass(lab, world):
     for isolate in (False, True):
         s = rs.StopsAfter(50)
