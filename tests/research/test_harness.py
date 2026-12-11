@@ -9,7 +9,7 @@ from datetime import date, datetime, timedelta, timezone
 
 import pytest
 
-from pmscan.research.harness import fingerprint, one_sided_p, run, shuffle_signals
+from pmscan.research.harness import fingerprint, one_sided_p, p_value, run, shuffle_signals
 from pmscan.research.holdout import SealedSplit, SplitSpec, fix_split
 from pmscan.research.strategy import Costs, Dataset, LookaheadError, Market, Order, OrderError, Outcome, Quote
 from pmscan.research.synthetic import SignalEdge, buy_every_yes, make_world
@@ -425,6 +425,52 @@ def test_null_rejection_rate_is_near_nominal():
         bets = [bet(day, 1.0 if rng.random() < 0.5 else -1.0) for day in days for _ in range(10)]
         rejections += one_sided_p(bets) <= 0.05
     assert 0.02 <= rejections / 1000 <= 0.08
+
+
+def favourites(seed: int, price: float = 0.95, per_day: int = 2) -> Dataset:
+    """No edge: every market is priced at `price` and Yes wins with exactly that probability. 2026-04-06 is a Monday,
+    so the train dates (to 06-19) cover 11 ISO weeks."""
+    rng = random.Random(seed)
+    markets, quotes, outcomes = [], [], []
+    for d in range(84):
+        day = date(2026, 4, 6) + timedelta(days=d)
+        decide = datetime(day.year, day.month, day.day, tzinfo=timezone.utc) - timedelta(hours=6)
+        for k in range(per_day):
+            mkt = f"{day:%Y%m%d}-{k}"
+            markets.append(Market(mkt, day, decide))
+            quotes.append(Quote(decide - timedelta(hours=1), mkt, price))
+            outcomes.append(Outcome(mkt, decide + timedelta(days=1), rng.random() < price))
+    return Dataset(markets, quotes, [], outcomes)
+
+
+def test_null_holds_for_skewed_prices(lab):
+    """No edge and no costs: each $1 bet wins with probability equal to its price, 12 ISO weeks of 10 bets. Buying a
+    favourite (0.95) wins 5c most of the time and loses $1 now and then; the t on week totals alone passed
+    p <= 0.005 about three times as often as it should there (review 09, A)."""
+    days = [date(2026, 4, 6) + timedelta(days=d) for d in range(12 * 7)]  # a Monday: exactly 12 ISO weeks
+    seeds = 2000
+    for price in (0.05, 0.5, 0.95):
+        rejected = {0.05: 0, 0.005: 0}
+        for seed in range(seeds):
+            rng = random.Random(seed)
+            bets = []
+            for week in range(12):
+                for k in range(10):
+                    won = rng.random() < price
+                    bets.append({"target": days[7 * week + k % 7], "won": won, "cost": price, "size": 1.0,
+                                 "profit": won / price - 1.0})
+            p = p_value(bets)
+            for alpha in rejected:
+                rejected[alpha] += p <= alpha
+        for alpha, n in rejected.items():
+            limit = 1.5 * alpha + 2 * math.sqrt(alpha * (1 - alpha) / seeds)
+            assert n / seeds <= limit, (price, alpha, n / seeds, limit)
+    # and run judges by it: on this sample the simulation's p is the larger one
+    r = run(buy_every_yes, favourites(seed=1), hypothesis="H0.synthetic", split="train", costs=Costs(0.0, 0.0),
+            isolate=False, **lab)
+    assert r.n_weeks >= 8
+    assert r.p_value == p_value(r.bets) == max(r.p_week_t, r.p_simulated)
+    assert r.p_value > one_sided_p(r.bets)
 
 
 def test_alpha_is_recorded(lab, edge_world):

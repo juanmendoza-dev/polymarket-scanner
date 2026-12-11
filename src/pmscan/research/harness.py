@@ -9,8 +9,8 @@ What `run` does, in order:
    `max_quote_age` isn't filled and is counted as stale.
 3. Only after every decision is made, settles the fills against the outcomes.
 4. Reports profit per bet, a date-clustered and a week-block bootstrap range (the weather package's), a one-sided
-   p-value from a t on ISO-week totals (none below MIN_WEEKS weeks), a placebo with the signals shuffled within each
-   date, a break-even added cost curve, and the trial count.
+   p-value, the larger of a t on ISO-week totals and a simulation of no-edge bets (none below MIN_WEEKS weeks), a
+   placebo with the signals shuffled within each date, a break-even added cost curve, and the trial count.
 5. Logs the trial: a start line before the strategy sees any data, and a finish line with the result, or with the
    exception that ended the run. There is no way to run without logging, and a run that fails still counts.
 """
@@ -26,6 +26,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from pathlib import Path
 
+import numpy as np
 from scipy.stats import t as student_t
 
 from pmscan.research.holdout import DEFAULT_SPLIT, SealedSplit
@@ -39,6 +40,9 @@ from pmscan.weather.summary import block_bootstrap_range, bootstrap_range, week_
 PLACEBO_SEED = 0
 MAX_QUOTE_AGE = timedelta(minutes=90)  # an order whose latest quote is older than this isn't filled
 MIN_WEEKS = 8  # with bets in fewer ISO weeks than this there is no p-value, and the run can't pass the bar
+SIM_DRAWS = 20_000  # most no-edge samples per simulated p-value; it can't go below 1 / SIM_DRAWS (0.00005)
+SIM_HITS = 50  # the simulation stops once this many samples reach the observed t
+SIM_SEED = 0
 
 
 def fingerprint(data: Dataset) -> str:
@@ -142,7 +146,8 @@ def weeks(bets: list[dict]) -> int:
 
 
 def one_sided_p(bets: list[dict]) -> float:
-    """p-value for "profit per bet > 0": a cluster-robust t on ISO-week totals, with G − 1 degrees of freedom.
+    """p-value for "profit per bet > 0" from a cluster-robust t on ISO-week totals, with G − 1 degrees of freedom.
+    `run` uses `p_value`, the larger of this and a simulated p; this alone is too optimistic for favourite bets.
 
     With T_g the profit and n_g the bets in week g, N the bets and G the weeks: mean = ΣT_g / N, and
     se = sqrt(G / (G − 1) · Σ(T_g − mean · n_g)²) / N. Bets in one week share weather and news, so the week is the
@@ -164,6 +169,70 @@ def one_sided_p(bets: list[dict]) -> float:
     return float(student_t.sf(mean / se, g - 1))
 
 
+def _week_t(profits: np.ndarray, onehot: np.ndarray, n_g: np.ndarray) -> np.ndarray:
+    """The week-total t of one_sided_p, for each row of `profits` (one row per sample, one column per bet)."""
+    totals = profits @ onehot
+    n, g = n_g.sum(), len(n_g)
+    mean = totals.sum(axis=-1) / n
+    se = np.sqrt(g / (g - 1) * ((totals - mean[..., None] * n_g) ** 2).sum(axis=-1)) / n
+    with np.errstate(divide="ignore", invalid="ignore"):
+        return mean / se
+
+
+def simulated_p(bets: list[dict], seed: int = SIM_SEED) -> float:
+    """p-value for "profit per bet > 0" from simulated no-edge samples: the share of samples whose week-total t
+    (the statistic of one_sided_p) is at least the observed one.
+
+    In a sample each bet wins with probability equal to its cost per share, independently, so with no edge its
+    expected profit is exactly 0: the boundary of "profit per bet <= 0". The payoffs keep their real shape, so a
+    favourite (+5c most of the time, -$1 now and then) is judged against its own lopsided tail, which the t's
+    textbook tail misses. Samples are drawn until SIM_HITS of them reach the observed t, then p = SIM_HITS / drawn;
+    if fewer do within SIM_DRAWS - 1 samples, p = (hits + 1) / SIM_DRAWS (Besag and Clifford's sequential Monte
+    Carlo p-value: valid, and quick when p is large). So p is never below 1 / SIM_DRAWS. Ties count against the
+    strategy. Seeded, so a run gives the same p every time. Bets need target, won, cost and size."""
+    if len({week_of(b["target"]) for b in bets}) < 2:
+        return math.nan
+    cost = np.array([b["cost"] for b in bets], dtype=float)
+    size = np.array([b["size"] for b in bets], dtype=float)
+    won = np.array([bool(b["won"]) for b in bets])
+    payout = size / cost  # what a winning bet pays back, as settle() has it
+    index: dict = {}
+    cols = [index.setdefault(week_of(b["target"]), len(index)) for b in bets]
+    onehot = np.zeros((len(bets), len(index)))
+    onehot[np.arange(len(bets)), cols] = 1.0
+    n_g = onehot.sum(axis=0)
+    observed = float(_week_t(payout * won - size, onehot, n_g))
+    if not math.isfinite(observed):
+        return math.nan
+    floor = observed - 1e-9 * max(1.0, abs(observed))  # within rounding of the observed t counts as reaching it
+    rng = np.random.default_rng(seed)
+    drawn = hits = 0
+    batch = 64
+    while drawn < SIM_DRAWS - 1:
+        k = min(batch, SIM_DRAWS - 1 - drawn, max(1, 2_000_000 // len(bets)))  # at most ~16MB of draws at once
+        t = _week_t((rng.random((k, len(bets))) < cost) * payout - size, onehot, n_g)
+        reached = np.cumsum(~(t < floor))  # NaN (no spread in a sample) counts against the strategy too
+        if hits + reached[-1] >= SIM_HITS:
+            return SIM_HITS / (drawn + int(np.argmax(hits + reached >= SIM_HITS)) + 1)
+        hits += int(reached[-1])
+        drawn += k
+        batch *= 2
+    return (hits + 1) / SIM_DRAWS
+
+
+def _larger(p_t: float, p_sim: float) -> float:
+    """The p `run` judges by: the larger of the two, or NaN when the t has none. The simulation holds the error rate
+    for skewed payoffs with independent bets; the t allows for bets in one week moving together."""
+    return math.nan if math.isnan(p_t) else max(p_t, p_sim)
+
+
+def p_value(bets: list[dict]) -> float:
+    """The larger of one_sided_p (t on week totals) and simulated_p (no-edge samples). This is what `run` reports
+    and judges, above MIN_WEEKS weeks."""
+    p_t = one_sided_p(bets)
+    return _larger(p_t, simulated_p(bets) if not math.isnan(p_t) else math.nan)
+
+
 @dataclass(frozen=True)
 class Report:
     trial_id: str
@@ -177,7 +246,9 @@ class Report:
     range_dates: tuple[float, float]
     range_weeks: tuple[float, float]
     n_weeks: int  # ISO weeks with bets; below MIN_WEEKS there's no p-value
-    p_value: float
+    p_value: float  # the larger of the two below; what the bar is checked against
+    p_week_t: float  # t on ISO-week totals
+    p_simulated: float  # share of simulated no-edge samples with a t at least as large
     bar: Bar
     placebo_bets: int
     placebo_profit_per_bet: float | None
@@ -215,7 +286,7 @@ class Report:
         if self.n_weeks < MIN_WEEKS:
             p_text = f"n/a: too few weeks to judge ({self.n_weeks} of the {MIN_WEEKS} needed)"
         else:
-            p_text = f"{self.p_value:.4g}"
+            p_text = f"{self.p_value:.4g} (t {self.p_week_t:.4g}, simulated {self.p_simulated:.4g})"
 
         def pct(x):
             return "n/a" if x is None else f"{x * 100:+.2f}%"
@@ -252,7 +323,7 @@ class Report:
             f"| profit per dollar staked | {pct(self.profit / self.staked if self.staked else None)} |",
             f"| 95% range, whole dates resampled | {usd(self.range_dates[0])} to {usd(self.range_dates[1])} |",
             f"| 95% range, whole weeks resampled | {usd(self.range_weeks[0])} to {usd(self.range_weeks[1])} |",
-            f"| one-sided p (t on ISO-week totals, {self.n_weeks} weeks) | {p_text} |",
+            f"| one-sided p (larger of a t on {self.n_weeks} ISO-week totals and simulated no-edge bets) | {p_text} |",
             f"| bar after {self.n_trials} trials in this family | p <= {self.bar.p_max:.4g} "
             f"({'passes' if self.passes_bar else 'does not pass'}) |",
             f"| placebo (signals shuffled within date) | {placebo} |",
@@ -305,6 +376,7 @@ def run(strategy: Strategy, data: Dataset, *, hypothesis: str, split: str, seale
         fingerprint=fingerprint(visible), costs={"added": costs.added, "fee_rate": costs.fee_rate},
         max_quote_age=max_quote_age.total_seconds(), isolated=isolate, alpha=ALPHA, placebo_seed=PLACEBO_SEED,
         split_path=str(sealed.split_path.resolve()), split_sha=sealed.split_sha, source_sha=source_sha(strategy),
+        p_simulation={"draws": SIM_DRAWS, "hits": SIM_HITS, "seed": SIM_SEED},
     )
     try:
         report = _evaluate(strategy, blob, visible, bettable, costs, max_quote_age, trial, registry, name)
@@ -329,7 +401,9 @@ def _evaluate(strategy: Strategy, blob: bytes | None, visible: Dataset, bettable
     r_dates = bootstrap_range(bets)
     r_weeks = block_bootstrap_range(bets)
     n_weeks = weeks(bets)
-    p = one_sided_p(bets) if n_weeks >= MIN_WEEKS else math.nan
+    p_t = one_sided_p(bets) if n_weeks >= MIN_WEEKS else math.nan
+    p_sim = simulated_p(bets) if not math.isnan(p_t) else math.nan
+    p = _larger(p_t, p_sim)
     curve = cost_curve(fills, visible, costs.fee_rate)
     n_trials = registry.count(trial["hypothesis"])  # this trial included
     bar = significance_bar(n_trials, ALPHA)
@@ -341,6 +415,8 @@ def _evaluate(strategy: Strategy, blob: bytes | None, visible: Dataset, bettable
         "range_weeks": list(r_weeks),
         "n_weeks": n_weeks,
         "p_value": p,
+        "p_week_t": p_t,
+        "p_simulated": p_sim,
         "bar_p_max": bar.p_max,
         "placebo_profit_per_bet": _per_bet(placebo_bets),
         "placebo_informative": informative,
@@ -355,7 +431,8 @@ def _evaluate(strategy: Strategy, blob: bytes | None, visible: Dataset, bettable
     return Report(
         trial_id=trial["trial_id"], hypothesis=trial["hypothesis"], strategy=name, split=trial["split"],
         n_bets=len(bets), staked=headline["staked"], profit=headline["profit"], profit_per_bet=per_bet,
-        range_dates=r_dates, range_weeks=r_weeks, n_weeks=n_weeks, p_value=p, bar=bar, placebo_bets=len(placebo_bets),
+        range_dates=r_dates, range_weeks=r_weeks, n_weeks=n_weeks, p_value=p, p_week_t=p_t, p_simulated=p_sim,
+        bar=bar, placebo_bets=len(placebo_bets),
         placebo_profit_per_bet=headline["placebo_profit_per_bet"], placebo_informative=headline["placebo_informative"],
         placebo_problem=headline["placebo_problem"], unsettled=headline["unsettled"], stale=real.stale,
         never_open=headline["never_open"], max_quote_age=max_quote_age,
