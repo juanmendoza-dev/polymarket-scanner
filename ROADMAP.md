@@ -4,7 +4,7 @@ The one place to see where we are. Update it at the end of every work session, o
 
 Legend: `[x]` done, `[~]` in progress, `[ ]` not started, `[?]` unknown (needs checking on the PC).
 
-**Last updated:** 2026-12-10 (Mac)
+**Last updated:** 2026-12-11 (Mac)
 
 ---
 
@@ -13,7 +13,8 @@ Legend: `[x]` done, `[~]` in progress, `[ ]` not started, `[?]` unknown (needs c
 - PC prep is done: 312 tests green on Windows, forecast cache complete, `datacheck` run (numbers under Phase 3).
 - What's left before the one backtest run is yours: look at the datacheck flags, decide U2, U3, U6 and U7, tag.
 - **No backtest verdict was seen in the prep session.** Keep it that way until the unseal step in Phase 3.
-- Research harness skeleton and docs are merged into main (366 tests green on the Mac). Synthetic data only; nothing is wired to real data yet.
+- Research harness is built and has been reviewed twice (reviews 07 and 09, fixes in 08 and 10). 427 tests green on the Mac. Synthetic data only; nothing is wired to real data yet. **Pause harness work**; it is ahead of the data. Round 3 (doc 10) has no independent re-check yet and the Windows run is still to do.
+- **Recommended order:** (1) Phase 0 venue check, it decides the tradeable city list; (2) read the datacheck flags and settle U2, U3, U6, U7; (3) tag and run the backtest once. Then decide what is next from the verdict.
 - `data/backtest.log` (4 KB, 2026-12-07 23:52) exists on the PC from before the harness fixes. Not opened; it may contain old results.
 
 ## Next actions (in order)
@@ -23,8 +24,8 @@ Legend: `[x]` done, `[~]` in progress, `[ ]` not started, `[?]` unknown (needs c
 3. [ ] Tag `harness-v1`, run `pmscan backtest` once.
 4. [ ] Approve or change the proposed kill criteria for H2-H6 in `docs/hypotheses.md`.
 5. [ ] Clean up: delete remote branches `research-harness-work` and `automation-track-work` (merged / empty); on the PC run `gwt drop research-harness`.
-6. [~] Research harness: Agent 1's review 07 and Agent 2's fixes are done (413 tests, `docs/handoff/08-implementation-summary.md`). Agent 1 re-check (medium effort) prompt is in `docs/handoff/agent1-prompt.md`, waiting for the user to paste it into a fresh session.
-7. [ ] Phase 0: check for a Polymarket US read-only API and scan both venues to compare competitiveness. Doesn't touch the backtest, so it doesn't break blindness.
+6. [ ] Phase 0 first (was item 7): check for a Polymarket US read-only API and scan both venues to compare competitiveness. Doesn't touch the backtest, so it doesn't break blindness. Gives the tradeable city list for U7.
+7. [~] Research harness (paused): reviews and fixes done through `docs/handoff/10-implementation-summary.md`. Before real data touches it: Agent 1 short re-check of doc 10 (`docs/handoff/agent1-prompt.md` is the old prompt, update it first), `uv run pytest` on the PC (spawn, file locks, pipes never ran on Windows), and you choose the holdout shape (tail, or interleaved with 7+ embargo days) and `max_quote_age` / `costs` (each family keeps its first trial's values; 90 min is a placeholder).
 8. [ ] Later: fix the holdout split with `fix_split` before the H4 calibration study; second scan at a clearly different hour.
 
 ## Blocked / waiting
@@ -196,6 +197,7 @@ Legend: `[x]` done, `[~]` in progress, `[ ]` not started, `[?]` unknown (needs c
 | 2026-12-10 | Mac | Merged `research-harness-work` into main (`--no-ff`), 366 tests green. `automation-track-work` had nothing ahead. Still blind |
 | 2026-12-10 | Mac | Agent 0 wrote the Agent 1 prompt for the research harness review (`docs/handoff/agent1-prompt.md`). Still blind |
 | 2026-12-10 | Mac | Noticed the scanner only covers international Polymarket; added a venue-comparison plan to Phase 0. Nothing run yet |
+| 2026-12-11 | Mac | Harness rounds 2 and 3 done: Agent 1 review 09 ("fix first": skewed-payoff p-value, `max_quote_age` loophole, 6 important), Agent 2 fixes in doc 10 (427 tests, merged via `fix09-work`). Still blind. Harness paused; Phase 0 and the datacheck decisions come first |
 | 2026-12-09 | PC | Blind prep session: pytest green on Windows (312). Cache started at 9,953 forecast files; download finished (2,013 calls, exit 0). datacheck run, numbers under Phase 3. Second scan finished. No backtest, verdict not seen |
 
 ## How to keep this useful
