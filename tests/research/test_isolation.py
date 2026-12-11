@@ -111,6 +111,29 @@ def test_past_fills_cannot_be_rewritten(lab, world):
     assert "the strategy can alter fills" in "\n".join(inside.lines())
 
 
+def test_forged_child_messages_are_refused(lab, world):
+    # Review 11, L: the parent unpickles only plain values, Fills, times and built-in exceptions, and checks every fill
+    # against its own copy of the data, decision by decision. Each forgery below is caught by one check.
+    rs.PLANTED.clear()
+    cases = [
+        (rs.Backdater(), "dated .* as part of the decision at"),
+        (rs.ParentForger(), "won't read"),
+        (rs.ParentForger("exception"), r"raised ValueError.*which isn't rebuilt"),
+        (rs.ForgesOneFill("closed"), "isn't open for betting"),
+        (rs.ForgesOneFill("stale"), "older than max_quote_age"),
+        (rs.ForgesOneFill("mid"), "the quote there gives"),
+        (rs.ForgesOneFill("age"), "the quote there gives"),
+        (rs.ForgesOneFill("size"), "size must be"),
+        (rs.ForgesOneFill("extra"), "more decisions than the 80"),
+        (rs.ForgesOneFill("short"), "finished after 0 of 80 decisions"),
+    ]
+    for strategy, match in cases:
+        with pytest.raises(ChildProcessError, match=match):
+            run(strategy, world, hypothesis="H0.synthetic", split="train", **lab)
+    assert rs.PLANTED == []  # plant() never ran in this process
+    assert [t["status"] for t in lab["registry"].trials()] == ["raised: ChildProcessError"] * len(cases)
+
+
 def test_isolated_passes_use_a_fixed_hash_seed(lab, world):
     # review 09, G: with a random seed per interpreter the two passes picked different markets from the same set
     before = os.environ.get("PYTHONHASHSEED")

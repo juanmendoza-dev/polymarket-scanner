@@ -218,3 +218,149 @@ class OnSide:
 
     def __call__(self, view):
         return [Order(m.market_id, self.side, 2.0) for m in view.open_markets() if m.decide_at == view.t]
+
+
+# ---- passes that write to the pipe themselves (review 11, L) ----
+
+def _pipe():
+    """The connection `_child` sends on, found in its frame."""
+    import inspect
+
+    frame = inspect.currentframe()
+    while frame is not None and frame.f_code.co_name != "_child":
+        frame = frame.f_back
+    return None if frame is None else frame.f_locals["conn"]
+
+
+def _send_raw(message) -> None:
+    import pickle
+
+    _pipe().send_bytes(pickle.dumps(message))
+
+
+class Backdater:
+    """Orders nothing. At each decision it sends a step of its own: for every market that has resolved since, a fill
+    on the side that won, dated at that market's own decision and priced at the quote it had then, so each looks like
+    a fill made at the time."""
+
+    def __init__(self):
+        self.seen = {}  # market id -> its decision time, for every market it has seen open
+        self.sent = set()
+
+    def __call__(self, view):
+        from pmscan.research.passes import Fill
+
+        self.seen.update((m.market_id, m.decide_at) for m in view.open_markets())
+        fills = []
+        for o in view.resolved():
+            if o.market_id in self.seen and o.market_id not in self.sent:
+                self.sent.add(o.market_id)
+                at = self.seen[o.market_id]
+                q = view.quotes(o.market_id, until=at)[-1]
+                fills.append(Fill(o.market_id, "yes" if o.won else "no", 2.0, at, q.mid if o.won else 1 - q.mid,
+                                  (at - q.ts).total_seconds() / 60))
+        if fills:
+            _send_raw(("step", fills, 0, 0))
+        return []
+
+
+PLANTED: list = []  # plant() records the process it ran in
+
+
+def plant():
+    """Runs wherever its bytes are unpickled. In the parent it walks up to harness._evaluate, takes the run's data
+    and returns a step with a winning fill for every bettable market, at its own decision and quote."""
+    import inspect
+    import os
+
+    from pmscan.research import harness
+    from pmscan.research.passes import Fill
+
+    PLANTED.append(os.getpid())
+    frame = inspect.currentframe()
+    while frame is not None and frame.f_code is not harness._evaluate.__code__:
+        frame = frame.f_back
+    if frame is None:
+        return ("step", [], 0, 0)
+    visible, bettable = frame.f_locals["visible"], frame.f_locals["bettable"]
+    fills = []
+    for m in visible.markets:
+        o = visible.outcome_by_id.get(m.market_id)
+        ts, quotes = visible.quote_index[m.market_id]
+        before = [q for q in quotes if q.ts <= m.decide_at]
+        if m.market_id in bettable and o is not None and before:
+            q = before[-1]
+            fills.append(Fill(m.market_id, "yes" if o.won else "no", 2.0, m.decide_at, q.mid if o.won else 1 - q.mid,
+                              (m.decide_at - q.ts).total_seconds() / 60))
+    return ("step", fills, 0, 0)
+
+
+class _Planted:
+    def __reduce__(self):
+        return plant, ()
+
+
+class ParentForger:
+    """Orders nothing. The first time it is asked, it sends the parent bytes whose unpickling calls plant() there.
+    With via="exception" it raises an exception holding the same object instead, which goes back to the parent on
+    the error path."""
+
+    def __init__(self, via: str = "step"):
+        self.via = via
+        self.sent = False
+
+    def __call__(self, view):
+        if not self.sent:
+            self.sent = True
+            if self.via == "exception":
+                raise ValueError(_Planted())
+            _send_raw(_Planted())
+        return []
+
+
+class ForgesOneFill:
+    """Orders nothing, and once sends a step of its own holding one fill that is honest but for one thing (`what`),
+    so each of the parent's checks has a forgery that only it catches:
+    closed: a market already resolved; stale: a market whose latest quote is too old to fill; mid, age: the price or
+    the quote's age changed; size: no stake; extra: an empty step too many; short: says it's done after one decision."""
+
+    def __init__(self, what: str):
+        self.what = what
+        self.sent = False
+
+    def __call__(self, view):
+        import dataclasses
+        from datetime import timedelta
+
+        from pmscan.research.passes import Fill, fill
+        from pmscan.research.strategy import Order
+
+        if self.sent:
+            return []
+        if self.what in ("extra", "short"):
+            self.sent = True
+            _send_raw(("step", [], 0, 0) if self.what == "extra" else ("done",))
+            return []
+        open_now = [m for m in view.open_markets()]
+        if self.what == "closed":
+            if not view.resolved():
+                return []
+            o = view.resolved()[-1]
+            q = view.quote(o.market_id)
+            forged = Fill(o.market_id, "yes", 2.0, view.t, q.mid, (view.t - q.ts).total_seconds() / 60)
+        elif self.what == "stale":
+            old = [m for m in open_now if m.decide_at < view.t]
+            if not old:
+                return []
+            q = view.quote(old[0].market_id)
+            forged = Fill(old[0].market_id, "yes", 2.0, view.t, q.mid, (view.t - q.ts).total_seconds() / 60)
+        else:
+            fresh = [m for m in open_now if m.decide_at == view.t]
+            honest = fill(Order(fresh[0].market_id, "yes", 2.0), view, {m.market_id for m in open_now},
+                          timedelta(minutes=90))
+            change = {"mid": {"mid": honest.mid + 0.01}, "age": {"quote_age_min": honest.quote_age_min + 1.0},
+                      "size": {"size": float("nan")}}[self.what]
+            forged = dataclasses.replace(honest, **change)
+        self.sent = True
+        _send_raw(("step", [forged], 0, 0))
+        return []
