@@ -168,7 +168,8 @@ def test_bh_passes_at_equality():
 
 def test_bad_hypothesis_ids_are_refused(tmp_path):
     reg = TrialRegistry(tmp_path / "trials.jsonl")
-    for bad in ("H4-a", "h4.a", " H4.a", "", "\u041d4.a", "H4.a\n", "H4 .a", "H4.A"):  # \u041d is Cyrillic
+    # \u041d is Cyrillic; H04 and H004 would each start a family apart from H4
+    for bad in ("H4-a", "h4.a", " H4.a", "", "\u041d4.a", "H4.a\n", "H4 .a", "H4.A", "H04", "H004.a"):
         with pytest.raises(ValueError, match="hypothesis ids"):
             family_of(bad)
         with pytest.raises(ValueError, match="hypothesis ids"):

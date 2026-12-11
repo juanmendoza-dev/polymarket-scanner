@@ -35,7 +35,8 @@ from scipy.stats import norm
 RESEARCH_DIR = Path(__file__).resolve().parents[3] / "data" / "research"
 DEFAULT_PATH = RESEARCH_DIR / "trials.jsonl"
 ALPHA = 0.05  # the family-wise error rate every bar is set at; fixed, so it can't be loosened per run
-HYPOTHESIS_ID = re.compile(r"H[0-9]+(\.[a-z0-9_-]+)*")  # H4, H4.longshot, H4.longshot.v2
+# H4, H4.longshot, H4.longshot.v2; no leading zeros, so H04 and H004 aren't families of their own (H0 is fine)
+HYPOTHESIS_ID = re.compile(r"H(0|[1-9][0-9]*)(\.[a-z0-9_-]+)*")
 SPLITS = ("train", "validation")  # never "holdout": the holdout isn't searched on
 DONE = "done"
 LOCK_TIMEOUT = 30.0  # seconds to wait for another writer before giving up
@@ -48,7 +49,8 @@ class RegistryError(Exception):
 
 def family_of(hypothesis: str) -> str:
     """Hypothesis family: the id up to the first dot ("H4.longshot" -> "H4"). Trials count per family, so ids have
-    one spelling: "H", digits, then dot-separated parts in lowercase ASCII letters, digits, "_" or "-"."""
+    one spelling: "H", a number without leading zeros, then dot-separated parts in lowercase ASCII letters, digits,
+    "_" or "-"."""
     if type(hypothesis) is not str or not HYPOTHESIS_ID.fullmatch(hypothesis):
         raise ValueError(f"hypothesis ids look like H4 or H4.longshot (H, digits, then lowercase dot-separated "
                          f"parts), got {hypothesis!r}")
