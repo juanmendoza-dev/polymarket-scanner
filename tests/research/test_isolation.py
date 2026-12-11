@@ -9,6 +9,7 @@ import pytest
 import research_strategies as rs
 from pmscan.research.harness import run
 from pmscan.research.holdout import SealedSplit, SplitSpec, fix_split
+from pmscan.research.strategy import Order
 from pmscan.research.synthetic import SignalEdge, make_world
 from pmscan.research.trials import TrialRegistry
 
@@ -120,6 +121,42 @@ def test_isolated_passes_use_a_fixed_hash_seed(lab, world):
     assert a.placebo_problem is None and b.placebo_problem is None
     assert a.bets == b.bets
     assert [t["hash_seed"] for t in lab["registry"].trials()] == [0, 0]
+
+
+def test_placebo_that_differs_without_signals_is_flagged(lab, world):
+    # review 09, X2: no signals read, both passes bet, yet the bets differ: state carried from one pass to the other
+    passes = {"n": 0, "last": None}
+
+    def flips(view):  # a closure: the pass counter is shared by both passes when they run in one process
+        if passes["last"] is None or view.t <= passes["last"]:
+            passes["n"] += 1  # time went back: the next pass started
+        passes["last"] = view.t
+        side = "yes" if passes["n"] == 1 else "no"
+        return [Order(m.market_id, side, 2.0) for m in view.open_markets() if m.decide_at == view.t]
+
+    r = run(flips, world, hypothesis="H0.synthetic", split="train", isolate=False, **lab)
+    assert passes["n"] == 2
+    assert r.n_bets == r.placebo_bets == 80 * 10  # so the "no placebo bets" flag isn't what fires
+    assert r.placebo_problem == "broken: the strategy read no signals, yet the placebo's bets differ from the real ones"
+    assert not r.passes_bar
+    assert lab["registry"].trials()[0]["headline"]["placebo_problem"] == r.placebo_problem
+
+
+def test_registry_passes_respects_a_flagged_placebo(lab):
+    # review 09, X3: the run's p alone would pass, and registry.passes must agree with the report that it doesn't
+    edge = make_world(days=120, markets_per_day=30, edge_sd=0.10, seed=1)
+    seen = set()
+    inner = SignalEdge()
+
+    def once(view):  # the closure from test_placebo_with_no_bets_is_flagged: the placebo finds nothing fresh
+        fresh = {m.market_id for m in view.open_markets() if m.market_id not in seen}
+        seen.update(fresh)
+        return [o for o in inner(view) if o.market_id in fresh]
+
+    r = run(once, edge, hypothesis="H0.synthetic", split="train", isolate=False, **lab)
+    assert r.placebo_problem and r.p_value <= r.bar.p_max
+    assert not r.passes_bar
+    assert not lab["registry"].passes(r.trial_id)
 
 
 def test_instance_state_starts_fresh_each_pass(lab, world):

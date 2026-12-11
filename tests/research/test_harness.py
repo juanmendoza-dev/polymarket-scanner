@@ -9,8 +9,8 @@ from datetime import date, datetime, timedelta, timezone
 
 import pytest
 
-from pmscan.research.harness import fingerprint, one_sided_p, p_value, run, shuffle_signals
-from pmscan.research.holdout import SealedSplit, SplitSpec, fix_split
+from pmscan.research.harness import DEFAULT_PATH, fingerprint, one_sided_p, p_value, run, shuffle_signals
+from pmscan.research.holdout import DEFAULT_SPLIT, SealedSplit, SplitSpec, fix_split
 from pmscan.research.strategy import Costs, Dataset, LookaheadError, Market, Order, OrderError, Outcome, Quote
 from pmscan.research.synthetic import SignalEdge, buy_every_yes, make_world
 from pmscan.research.trials import RegistryError, TrialRegistry
@@ -20,6 +20,7 @@ from research_strategies import (
     ReturnsLookalikes,
     RewritesItsOrders,
     SizedOrders,
+    SubclassedStrings,
     buy_every_no,
     follow_the_late_signal,
     follow_the_price_move,
@@ -676,3 +677,27 @@ def test_trial_records_what_it_needs(lab, edge_world, tmp_path):
     assert signal_edge["source_sha"] == hashlib.sha256(inspect.getsource(SignalEdge).encode("utf-8")).hexdigest()
     assert partial["source_sha"] is None  # no source Python can find
     assert "not the repo's data/research" in "\n".join(r.lines())  # these tests use their own paths
+
+
+# ---- pinning what review 09's surviving mutations changed ----
+
+def test_str_subclasses_are_refused(lab):
+    # review 09, X11 and X22: a str subclass could compare equal now and differently later
+    world = one_market(DECIDE - timedelta(hours=1))
+    with pytest.raises(OrderError, match="side must be one of"):
+        run(SubclassedStrings("side"), world, hypothesis="H0.synthetic", split="train", isolate=False, **lab)
+    with pytest.raises(OrderError, match="isn't open for betting"):
+        run(SubclassedStrings("market_id"), world, hypothesis="H0.synthetic", split="train", isolate=False, **lab)
+    assert [t["status"] for t in lab["registry"].trials()] == ["raised: OrderError"] * 2
+
+
+def test_report_flags_a_non_default_split(lab):
+    # review 09, X23: the row must look at the split's path as well as the log's. Nothing here writes to data/.
+    r = run(buy_every_yes, one_market(DECIDE - timedelta(hours=1)), hypothesis="H0.synthetic", split="train",
+            isolate=False, **lab)
+    row = "this trial isn't in its count"
+    log, split = str(DEFAULT_PATH.resolve()), str(DEFAULT_SPLIT.resolve())
+    assert row in report_text(r)  # both paths are the test's own
+    assert row in report_text(replace(r, log_path=log))  # the repo's log, another split
+    assert row in report_text(replace(r, split_path=split))  # the repo's split, another log
+    assert row not in report_text(replace(r, log_path=log, split_path=split))

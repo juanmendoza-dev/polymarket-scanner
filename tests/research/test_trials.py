@@ -283,6 +283,40 @@ def test_lock_is_released_when_a_writer_dies(tmp_path):
     assert add(TrialRegistry(path))["trial_id"] == "T00001"
 
 
+def start(reg: TrialRegistry, hypothesis: str = "H2") -> str:
+    """The harness's first line for a trial (private: only the harness writes these)."""
+    return reg._start(hypothesis=hypothesis, strategy="s", params={}, split="train", fingerprint="abc",
+                      costs={"added": 0.02, "fee_rate": 0.01})["trial_id"]
+
+
+def test_interleaved_start_and_finish_lines_merge_by_id(tmp_path):
+    # review 09, X7: two workers' start lines, then the first one's finish line
+    reg = TrialRegistry(tmp_path / "trials.jsonl")
+    a, b = start(reg), start(reg, "H3")
+    reg._finish(a, status="done", n_bets=3, headline={"p_value": 0.5})
+    assert {t["trial_id"]: t["status"] for t in reg.trials()} == {a: "done", b: "started"}
+    reg._finish(b, status="raised: ValueError")
+    first, second = reg.trials()
+    assert (first["trial_id"], first["status"], first["n_bets"], first["headline"]) == (a, "done", 3, {"p_value": 0.5})
+    assert (second["trial_id"], second["family"], second["status"], second["headline"]) == (
+        b, "H3", "raised: ValueError", None)
+
+
+def test_a_trial_finishes_once(tmp_path):
+    # review 09, X5: a second finish line would overwrite the first result
+    path = tmp_path / "trials.jsonl"
+    reg = TrialRegistry(path)
+    a = start(reg)
+    reg._finish(a, status="done", n_bets=3, headline={"p_value": 0.9})
+    with pytest.raises(RegistryError, match="already finished"):
+        reg._finish(a, status="done", n_bets=3, headline={"p_value": 0.001})
+    appended = add(reg)["trial_id"]
+    with pytest.raises(RegistryError, match="wasn't started by the harness"):
+        reg._finish(appended, status="done", n_bets=3, headline={"p_value": 0.001})
+    assert len(path.read_bytes().splitlines()) == 3
+    assert [t["headline"] for t in reg.trials()] == [{"p_value": 0.9}, {"profit": -1.0}]
+
+
 def test_verify_rejects_a_line_without_prev(tmp_path):
     path = tmp_path / "trials.jsonl"
     reg = TrialRegistry(path)

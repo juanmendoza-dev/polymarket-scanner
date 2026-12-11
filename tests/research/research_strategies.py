@@ -182,6 +182,30 @@ class SetOrder:
         return [Order(i, "yes", 2.0) for i in list(ids)[:3]]
 
 
+class Sneaky(str):
+    """A str subclass. It could carry a stateful __eq__, which is how 07 #3 (settling a different order than the
+    one committed) would come back."""
+
+
+class SubclassedStrings:
+    """Buys Yes on every market, with `field` ("side" or "market_id") given as a Sneaky instead of a plain str."""
+
+    def __init__(self, field):
+        self.field = field
+
+    def __call__(self, view):
+        out = []
+        for m in view.open_markets():
+            if m.decide_at == view.t:
+                market_id, side = m.market_id, "yes"
+                if self.field == "side":
+                    side = Sneaky(side)
+                else:
+                    market_id = Sneaky(market_id)
+                out.append(Order(market_id, side, 2.0))
+        return out
+
+
 # ---- single orders, for checking how one fill is priced or refused ----
 
 def buy_every_no(view):

@@ -101,6 +101,20 @@ def test_reuse_is_seen_by_a_fresh_object(paths):
         SealedSplit(**paths).holdout_days(DAYS)
 
 
+def test_reuse_is_flagged_after_a_refused_access(paths):
+    # review 09, X16: the flag looks at every earlier access, not only the last one
+    s = SealedSplit(**paths)
+    paths["unlock_path"].write_text("go", encoding="utf-8")
+    s.holdout_days(DAYS)  # allowed
+    paths["unlock_path"].unlink()
+    with pytest.raises(HoldoutError, match="sealed"):
+        s.holdout_days(DAYS)  # refused
+    paths["unlock_path"].write_text("go again", encoding="utf-8")
+    with pytest.warns(HoldoutReuseWarning, match=REUSED):
+        s.holdout_days(DAYS)  # allowed again: a reuse, though the access before it was refused
+    assert [(r["allowed"], r.get("flag")) for r in s.access_log()] == [(True, None), (False, None), (True, REUSED)]
+
+
 def test_split_is_fixed_once(tmp_path):
     path = tmp_path / "split.json"
     fix_split(SPEC, path)
