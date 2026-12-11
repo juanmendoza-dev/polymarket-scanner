@@ -1,8 +1,10 @@
 """One pass of a strategy over the decision times: the part of the harness that runs in a fresh interpreter.
 
-`decide` asks the strategy at every decision time and commits its orders as plain `Fill`s. `run_passes` runs the
-real pass and the placebo pass, each in its own spawned process by default, so a strategy's module globals and class
-attributes start clean in every pass and every trial, and nothing but that pass's data is in the process. This
+At every decision time the strategy is asked for orders, which are committed as plain `Fill`s. `run_passes` runs
+the real pass and the placebo pass, each in its own spawned process by default, so a strategy's module globals and
+class attributes start clean in every pass and every trial, and the process holds only that pass's data (what the
+harness sends; a module that loads data when it's imported brings its own). Each decision's fills go to the parent
+as soon as they're made, and the parent builds the pass, so nothing the strategy does later can change them. This
 module imports only `strategy`, so a spawned pass starts quickly.
 
 Nothing here logs a trial. Numbers from calling these functions directly don't count; only `harness.run` does.
@@ -17,6 +19,7 @@ import traceback
 import types
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from multiprocessing.connection import wait
 
 from pmscan.research.strategy import Costs, Dataset, Order, OrderError, Outcome, Strategy, View
 
@@ -73,23 +76,33 @@ class Pass:
     stale: int  # orders not filled because their latest quote was older than max_quote_age
 
 
-def decide(strategy: Strategy, data: Dataset, bettable: frozenset[str], costs: Costs,
-           max_quote_age: timedelta) -> Pass:
-    """Ask the strategy at every decision time and commit its orders. Outcomes aren't touched here. The caller
+def decisions(strategy: Strategy, data: Dataset, bettable: frozenset[str], costs: Costs, max_quote_age: timedelta):
+    """Ask the strategy at every decision time, in order, and yield each decision's (fills, stale, reads) as soon
+    as its orders are committed. Earlier decisions' fills aren't kept here. Outcomes aren't touched. The caller
     hands in a fresh copy of the strategy for every pass."""
-    times = sorted({m.decide_at for m in data.markets if m.market_id in bettable})
-    fills, reads, stale = [], 0, 0
-    for t in times:
+    for t in sorted({m.decide_at for m in data.markets if m.market_id in bettable}):
         view = View(data, t, costs, bettable)
         orders = list(strategy(view) or ())
         open_ids = {m.market_id for m in view.open_markets()}
+        made, stale = [], 0
         for o in orders:
             f = fill(o, view, open_ids, max_quote_age)
             if f is None:
                 stale += 1
             else:
-                fills.append(f)
-        reads += view.signal_reads
+                made.append(f)
+        yield made, stale, view.signal_reads
+
+
+def decide(strategy: Strategy, data: Dataset, bettable: frozenset[str], costs: Costs,
+           max_quote_age: timedelta) -> Pass:
+    """One pass in this process. The fills collected here share the process (and the stack) with the strategy,
+    which could reach them and change them; an isolated pass sends each decision's fills away instead."""
+    fills, reads, stale = [], 0, 0
+    for made, s, r in decisions(strategy, data, bettable, costs, max_quote_age):
+        fills += made
+        stale += s
+        reads += r
     return Pass(fills, reads, stale)
 
 
@@ -165,9 +178,14 @@ def check_holds_no_data(strategy: Strategy) -> None:
 def _child(conn, blob: bytes, data: Dataset, bettable: frozenset[str], costs: Costs,
            max_quote_age: timedelta) -> None:
     """One pass in a fresh interpreter. The strategy is unpickled here, so module globals and class attributes
-    start clean, and nothing but this pass's data is in the process."""
+    start clean, and nothing but this pass's data is in the process. Each decision's fills are sent to the parent
+    as soon as they're committed (pickled as they're sent), so changing them later in this process changes nothing
+    the parent holds."""
     try:
-        result = ("ok", decide(pickle.loads(blob), data, bettable, costs, max_quote_age), "")
+        strategy = pickle.loads(blob)
+        for made, stale, reads in decisions(strategy, data, bettable, costs, max_quote_age):
+            conn.send(("step", made, stale, reads))
+        result = ("done",)
     except BaseException as e:
         result = ("raised", e, traceback.format_exc())
     try:
@@ -179,7 +197,8 @@ def _child(conn, blob: bytes, data: Dataset, bettable: frozenset[str], costs: Co
 
 def _isolated_passes(blob: bytes, worlds: list[Dataset], bettable: frozenset[str], costs: Costs,
                      max_quote_age: timedelta) -> list[Pass]:
-    """Each pass in its own spawned process, all at once. If one fails, the others are stopped."""
+    """Each pass in its own spawned process, all at once. The parent reads whichever pass has something to say and
+    builds each Pass from the fills sent decision by decision. If one pass fails, the others are stopped."""
     ctx = multiprocessing.get_context("spawn")
     procs, conns, done = [], [], False
     try:
@@ -193,20 +212,30 @@ def _isolated_passes(blob: bytes, worlds: list[Dataset], bettable: frozenset[str
             send.close()
             procs.append(proc)
             conns.append(recv)
-        out = []
-        for proc, conn in zip(procs, conns):
-            try:
-                kind, value, tb = conn.recv()
-            except EOFError:
-                proc.join()
-                raise ChildProcessError(f"an isolated pass died without a result (exit code {proc.exitcode}). "
-                                        f"{_WHERE}")
-            if kind == "raised":
-                value.add_note(f"raised in the isolated pass:\n{tb}")
-                raise value
-            out.append(value)
+        fills: list[list[Fill]] = [[] for _ in worlds]
+        stale, reads = [0] * len(worlds), [0] * len(worlds)
+        waiting = {conn: i for i, conn in enumerate(conns)}
+        while waiting:
+            for conn in wait(list(waiting)):
+                i = waiting[conn]
+                try:
+                    msg = conn.recv()
+                except EOFError:
+                    procs[i].join()
+                    raise ChildProcessError(f"an isolated pass died without a result (exit code "
+                                            f"{procs[i].exitcode}). {_WHERE}") from None
+                if msg[0] == "step":
+                    fills[i] += msg[1]
+                    stale[i] += msg[2]
+                    reads[i] += msg[3]
+                elif msg[0] == "done":
+                    del waiting[conn]
+                else:
+                    _, value, tb = msg
+                    value.add_note(f"raised in the isolated pass:\n{tb}")
+                    raise value
         done = True
-        return out
+        return [Pass(f, r, s) for f, r, s in zip(fills, reads, stale)]
     finally:
         for proc in procs:
             if not done and proc.is_alive():

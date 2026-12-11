@@ -321,7 +321,8 @@ class Report:
         if self.placebo_problem:
             placebo = f"**{self.placebo_problem}** ({self.placebo_bets} bets)"
         isolation = ("isolated: true (each pass ran in a fresh interpreter)" if self.isolated else
-                     "isolated: false (both passes ran in this process; module or class state can carry over)")
+                     "isolated: false (both passes ran in this process; module or class state can carry over, and the "
+                     "strategy can alter fills)")
         return [
             f"# Trial {self.trial_id}: {self.strategy} on {self.split} ({self.hypothesis})",
             "",

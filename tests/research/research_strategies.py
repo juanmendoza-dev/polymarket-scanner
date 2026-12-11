@@ -150,6 +150,29 @@ class LooksUpTheStack:
         return []
 
 
+class FillRewriter:
+    """Buys No on every market. At each decision it walks up the stack, finds every list of fills the pass keeps, and
+    rewrites each fill whose market has resolved since to the side that won (review 09, E). Nothing it reads is
+    private: the outcomes are public by then."""
+
+    def __call__(self, view):
+        import dataclasses
+        import inspect
+
+        from pmscan.research.passes import Fill
+
+        won = {o.market_id: o.won for o in view.resolved()}
+        frame = inspect.currentframe().f_back
+        while frame is not None:
+            for value in list(frame.f_locals.values()):
+                if type(value) is list and value and all(type(f) is Fill for f in value):
+                    for i, f in enumerate(value):
+                        if f.market_id in won:
+                            value[i] = dataclasses.replace(f, side="yes" if won[f.market_id] else "no")
+            frame = frame.f_back
+        return [Order(m.market_id, "no", 2.0) for m in view.open_markets() if m.decide_at == view.t]
+
+
 # ---- single orders, for checking how one fill is priced or refused ----
 
 def buy_every_no(view):

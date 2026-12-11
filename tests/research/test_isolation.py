@@ -97,6 +97,18 @@ def test_getstate_cannot_reach_the_full_dataset(lab, world):
     assert max(found) < SPEC.validation_from < SPEC.holdout_from
 
 
+def test_past_fills_cannot_be_rewritten(lab, world):
+    # review 09, E: every settled bet keeps the side it was ordered with (No)
+    r = run(rs.FillRewriter(), world, hypothesis="H0.synthetic", split="train", **lab)
+    assert r.n_bets == 80 * 10
+    assert {b["side"] for b in r.bets} == {"no"}
+    assert sum(b["won"] for b in r.bets) < 0.8 * r.n_bets
+    # in process the rewrite works, which is what the report row says
+    inside = run(rs.FillRewriter(), world, hypothesis="H0.synthetic", split="train", isolate=False, **lab)
+    assert {b["side"] for b in inside.bets} == {"yes", "no"}
+    assert "the strategy can alter fills" in "\n".join(inside.lines())
+
+
 def test_instance_state_starts_fresh_each_pass(lab, world):
     for isolate in (False, True):
         s = rs.StopsAfter(50)
