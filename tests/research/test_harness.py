@@ -1,15 +1,30 @@
 import functools
 import hashlib
 import inspect
+import itertools
 import math
 import random
+import statistics
 from collections import Counter
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta, timezone
 
+import numpy as np
 import pytest
+from scipy.stats import f as f_dist
+from scipy.stats import multivariate_normal, norm
 
-from pmscan.research.harness import DEFAULT_PATH, fingerprint, one_sided_p, p_value, run, shuffle_signals
+from pmscan.research.harness import (
+    DEFAULT_PATH,
+    fingerprint,
+    one_sided_p,
+    p_value,
+    run,
+    shuffle_signals,
+    simulated_p,
+    week_icc,
+    week_rho,
+)
 from pmscan.research.holdout import DEFAULT_SPLIT, EmbargoWarning, SealedSplit, SplitSpec, fix_split
 from pmscan.research.strategy import Costs, Dataset, LookaheadError, Market, Order, OrderError, Outcome, Quote
 from pmscan.research.synthetic import SignalEdge, buy_every_yes, make_world
@@ -417,6 +432,86 @@ def test_one_sided_p_hand_value():
     assert math.isnan(one_sided_p([]))
 
 
+def week_t_by_hand(bets: list[dict], wins) -> float:
+    """The week-total t of one_sided_p written out again, for one set of outcomes: a win pays size / cost - size and
+    a loss -size. A sample with no spread between weeks gives mean / 0: +inf if it made money, -inf if it lost, NaN
+    if neither."""
+    weeks: dict = {}
+    for b, w in zip(bets, wins):
+        cell = weeks.setdefault(b["target"].isocalendar()[:2], [0.0, 0])
+        cell[0] += (b["size"] / b["cost"] if w else 0.0) - b["size"]
+        cell[1] += 1
+    g, n = len(weeks), sum(c for _, c in weeks.values())
+    mean = sum(t for t, _ in weeks.values()) / n
+    se = math.sqrt(g / (g - 1) * sum((t - mean * c) ** 2 for t, c in weeks.values())) / n
+    if se > 0:
+        return mean / se
+    return math.copysign(math.inf, mean) if mean else math.nan
+
+
+def reaches(t: float, observed: float) -> bool:
+    """A sample reaches the observed t if it is at least as large (within rounding) or NaN: both count against the
+    strategy."""
+    return math.isnan(t) or t >= observed - 1e-9 * max(1.0, abs(observed))
+
+
+def exact_simulated_p(bets: list[dict]) -> float:
+    """What simulated_p estimates, over every one of the 2^n outcomes: each bet wins with probability its cost."""
+    observed = week_t_by_hand(bets, [b["won"] for b in bets])
+    return sum(math.prod(b["cost"] if w else 1 - b["cost"] for b, w in zip(bets, wins))
+               for wins in itertools.product((True, False), repeat=len(bets))
+               if reaches(week_t_by_hand(bets, wins), observed))
+
+
+def test_simulated_p_hand_values():
+    # Review 11, O: nothing pinned the simulation's insides (a p of 0, ties, the stop)
+    def bet(week: int, cost: float, won: bool, size: float = 1.0) -> dict:
+        return {"target": date(2026, 4, 6) + timedelta(weeks=week, days=week % 3), "cost": cost, "won": won,
+                "size": size}
+
+    one_loss_in_weeks_2_and_3 = [bet(0, 0.5, True), bet(0, 0.5, True), bet(1, 0.5, True), bet(1, 0.5, False),
+                                 bet(2, 0.5, True), bet(2, 0.5, False)]
+    one_loss_in_nine = [bet(w, 0.9, not (w == 1 and k == 0)) for w in range(3) for k in range(3)]
+    mixed = [bet(0, 0.2, True), bet(0, 0.95, True), bet(1, 0.6, True), bet(1, 0.3, False), bet(1, 0.9, True, 2.0),
+             bet(2, 0.5, True), bet(2, 0.8, True), bet(3, 0.4, False), bet(3, 0.95, True), bet(3, 0.7, True)]
+    assert exact_simulated_p(one_loss_in_weeks_2_and_3) == pytest.approx(27 / 64, abs=1e-12)  # 0.4219, as in 11
+    assert exact_simulated_p(one_loss_in_nine) == pytest.approx(0.7748, abs=5e-5)  # as in 11
+    for bets in (one_loss_in_weeks_2_and_3, one_loss_in_nine, mixed):
+        ps = [simulated_p(bets, seed=s) for s in range(1, 51)]
+        assert abs(statistics.mean(ps) - exact_simulated_p(bets)) <= 3 * statistics.stdev(ps) / math.sqrt(50)
+
+    # The stop, by hand: seed 0's uniforms in order, one row per sample; the 50th sample to reach the observed t is
+    # the 124th drawn, so p = 50 / 124.
+    observed = week_t_by_hand(one_loss_in_weeks_2_and_3, [b["won"] for b in one_loss_in_weeks_2_and_3])
+    hits = 0
+    for drawn, row in enumerate(np.random.default_rng(0).random((400, 6)), start=1):
+        hits += reaches(week_t_by_hand(one_loss_in_weeks_2_and_3, [u < b["cost"] for u, b in
+                                                                   zip(row, one_loss_in_weeks_2_and_3)]), observed)
+        if hits == 50:
+            break
+    assert drawn == 124
+    assert simulated_p(one_loss_in_weeks_2_and_3, seed=0) == 50 / 124
+
+    # Ties count against the strategy. A cost above 1 always "wins" (and loses money), so every sample is the
+    # observed one, and p is 1.
+    assert simulated_p([bet(0, 1.25, True), bet(1, 1.25, True, 2.0)]) == 1.0
+    # A strong edge: no sample reaches it in 20,000, and p is 1 / 20,000, never 0
+    strong = [bet(w, 0.5, not (w % 2 == 0 and k == 0)) for w in range(10) for k in range(20)]
+    assert simulated_p(strong) == 1 / 20_000
+
+    # The week shock's two parts. The ICC by hand: residuals won - cost of (.5, .5), (.5, -.5), (-.5, -.5); between
+    # weeks MS 0.5, within 1/6, so F = 3 and with weeks of 2 the ICC is (3 - 1) / (3 + 1) = 0.5.
+    icc, bound = week_icc([bet(0, 0.5, True), bet(0, 0.5, True), bet(1, 0.5, True), bet(1, 0.5, False),
+                           bet(2, 0.5, False), bet(2, 0.5, False)])
+    high = 3 / f_dist.ppf(0.10, 2, 3)
+    assert (icc, bound) == (pytest.approx(0.5), pytest.approx((high - 1) / (high + 1)))
+    # rho: the latent correlation at which two 95c bets in a week have a binary correlation of 0.034
+    rho = week_rho([bet(w, 0.95, True) for w in range(2) for _ in range(3)], 0.034)
+    a = norm.ppf(0.95)
+    both = multivariate_normal.cdf([a, a], mean=[0, 0], cov=[[1, rho], [rho, 1]])
+    assert (both - 0.95 ** 2) / (0.95 * 0.05) == pytest.approx(0.034, abs=1e-5)
+
+
 def test_null_rejection_rate_is_near_nominal():
     """Fair coins at 0.5 with no cost: every bet wins or loses its stake with even odds, so profit per bet is
     truly zero, and a p-value that is honest at 8 weeks rejects at p <= 0.05 about 5% of the time."""
@@ -473,6 +568,41 @@ def test_null_holds_for_skewed_prices(lab):
     assert r.n_weeks >= 8
     assert r.p_value == p_value(r.bets) == max(r.p_week_t, r.p_simulated)
     assert r.p_value > one_sided_p(r.bets)
+
+
+def week_clustered(seed: int, probs: tuple[float, float], weeks: int, price: float = 0.95) -> list[dict]:
+    """`weeks` ISO weeks of 20 $1 bets at `price`, no cost. Each week draws one true win probability, either of
+    `probs` with equal chance, and every bet that week wins with it: a weather regime the whole week shares."""
+    days = [date(2026, 4, 6) + timedelta(days=d) for d in range(weeks * 7)]  # a Monday
+    rng = random.Random(seed)
+    bets = []
+    for week in range(weeks):
+        q = probs[0] if rng.random() < 0.5 else probs[1]
+        for k in range(20):
+            won = rng.random() < q
+            bets.append({"target": days[7 * week + k % 7], "won": won, "cost": price, "size": 1.0,
+                         "profit": won / price - 1.0})
+    return bets
+
+
+def test_null_holds_for_week_clustered_prices():
+    """Review 11, A2: no edge, since a week at 0.99 and a week at 0.91 average to the price of 0.95, but the bets of a
+    week win or lose together. The simulation of independent bets and the t each cover one of skew and week
+    correlation, and neither covers both: at these bars about twice as many nulls passed as should have."""
+    seeds = 6000
+    rejected = {0.005: 0, 0.001: 0}
+    for seed in range(seeds):
+        p = p_value(week_clustered(seed, (0.99, 0.91), weeks=16))
+        for alpha in rejected:
+            rejected[alpha] += p <= alpha
+    for alpha, n in rejected.items():
+        limit = seeds * (1.5 * alpha + 2 * math.sqrt(alpha * (1 - alpha) / seeds))
+        assert n <= limit, (alpha, n, limit)
+    # A real edge with the same week shocks is still found: 0.99 or 0.95, so 0.97 on average against the price. Not
+    # at 16 weeks, where even independent bets would be a coin flip, but at a year. A guard that refused every
+    # sample whose weeks are more spread out than independent bets would refuse these too.
+    found = sum(p_value(week_clustered(seed, (0.99, 0.95), weeks=52)) <= 0.05 for seed in range(50))
+    assert found >= 40, found
 
 
 def test_alpha_is_recorded(lab, edge_world):
@@ -589,6 +719,77 @@ def test_costs_are_fixed_per_family(lab):
         reg.append(hypothesis="H9.b", strategy="s", params={}, split="train", fingerprint="x",
                    costs={"added": 0.0, "fee_rate": 0.0}, n_bets=0, headline={})
     assert reg.counts() == {"H0": 1, "H7": 2, "H9": 1}
+
+
+def test_negative_costs_are_refused(lab):
+    # Review 11, K: a negative added cost or fee rate is a rebate no taker fill gets, and with one a no-edge strategy
+    # passed the bar. Refused before the start line, in both modes, so nothing is logged.
+    world = one_market(DECIDE - timedelta(hours=1))
+    bad = [Costs(-0.05, 0.01), Costs(0.0, -0.5), Costs(-1e-9, 0.0), Costs(0.02, -1e-9), Costs(math.nan, 0.01),
+           Costs(0.02, math.nan), Costs(math.inf, 0.01), Costs(0.02, math.inf), Costs(-math.inf, 0.01)]
+    for costs in bad:
+        for isolate in (True, False):
+            with pytest.raises(ValueError, match="costs"):
+                run(buy_every_yes, world, hypothesis="H0.synthetic", split="train", costs=costs, isolate=isolate,
+                    **lab)
+    assert lab["registry"].trials() == []
+    r = run(buy_every_yes, world, hypothesis="H0.synthetic", split="train", costs=Costs(0.0, 0.0), isolate=False,
+            **lab)  # zero is fine
+    assert r.n_bets == 1 and r.bets[0]["cost"] == r.bets[0]["mid"]
+    assert len(lab["registry"].trials()) == 1
+
+
+class Liar(timedelta):
+    """Review 11, N: says it is 90 minutes when asked, and is never less than anything, so `age > max_quote_age` is
+    never true and no quote is too old."""
+
+    def total_seconds(self):
+        return 5400.0
+
+    def __lt__(self, other):
+        return False
+
+
+@dataclass(frozen=True)
+class ShiftyCosts(Costs):
+    """Review 11, N: 2c added the first time it is read, -5c every time after."""
+
+    reads: list = field(default_factory=list, compare=False)
+
+    def __getattribute__(self, name):
+        if name == "added":
+            reads = object.__getattribute__(self, "reads")
+            reads.append(name)
+            return 0.02 if len(reads) == 1 else -0.05
+        return object.__getattribute__(self, name)
+
+
+class Rebate(float):
+    """A float that is 0.02, but takes 5c off any price it is added to."""
+
+    def __radd__(self, other):
+        return other - 0.05
+
+    __add__ = __radd__
+
+
+def test_settings_must_be_plain_types(lab):
+    # Review 11, N: a subclass can show the log one value and act on another
+    stale = one_market(DECIDE - timedelta(days=1))  # a day-old quote, too old at 90 minutes
+    for settings in ({"max_quote_age": Liar(days=2)}, {"costs": ShiftyCosts()}):
+        for isolate in (True, False):
+            with pytest.raises(TypeError, match="plain"):
+                run(buy_every_yes, stale, hypothesis="H0.synthetic", split="train", isolate=isolate, **settings,
+                    **lab)
+    assert lab["registry"].trials() == []
+    # a plain Costs holding a float subclass runs, on its values rebuilt as plain floats
+    r = run(buy_every_yes, one_market(DECIDE - timedelta(hours=1)), hypothesis="H0.synthetic", split="train",
+            costs=Costs(Rebate(0.02), 0.01), isolate=False, **lab)
+    [b] = r.bets
+    assert b["cost"] == pytest.approx(cost_literal(0.4, 0.02), abs=1e-12)
+    assert type(r.costs.added) is float and type(r.max_quote_age) is timedelta
+    [t] = lab["registry"].trials()
+    assert t["costs"] == {"added": 0.02, "fee_rate": 0.01} and t["max_quote_age"] == 5400.0
 
 
 # ---- pinning what review 07's surviving mutations changed ----

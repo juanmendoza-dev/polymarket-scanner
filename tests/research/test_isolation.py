@@ -2,15 +2,19 @@
 the next, or from one trial to the next. By default each pass runs in a fresh interpreter."""
 
 import os
-from datetime import date
+import threading
+from dataclasses import replace
+from datetime import date, timezone
+from zoneinfo import ZoneInfo
 
+import numpy as np
 import pytest
 
 import research_strategies as rs
 from pmscan.research.harness import run
 from pmscan.research.holdout import SealedSplit, SplitSpec, fix_split
-from pmscan.research.strategy import Order
-from pmscan.research.synthetic import SignalEdge, make_world
+from pmscan.research.strategy import Dataset, Order
+from pmscan.research.synthetic import SignalEdge, buy_every_yes, make_world
 from pmscan.research.trials import TrialRegistry
 
 SPEC = SplitSpec(holdout_from=date(2026, 7, 20), validation_from=date(2026, 6, 20))  # 80 train dates
@@ -87,6 +91,29 @@ def test_strategy_holding_a_dataset_is_refused(lab, world):
     assert len(lab["registry"].trials()) == 1
 
 
+def test_in_process_dry_run_sees_past_a_lambda(lab, world):
+    # Review 11, M: in process, the check stopped at the first thing it couldn't pickle, so data held behind it
+    # reached the run. Each holder here puts something unpicklable first.
+    class Local:  # a class defined in a function can't be pickled either
+        pass
+
+    local = Local()
+    local.history = world
+    cached = lambda m: m.market_id  # noqa: E731
+    cached.cache = {"outcomes": list(world.outcomes)}
+    holders = [rs.KeyThenHistory(lambda m: m.market_id, world), rs.KeyThenHistory(threading.Lock(), world),
+               rs.KeyThenHistory(lambda m: m.market_id, local), rs.KeyThenHistory(cached, None),
+               rs.KeyThenHistory(lambda m, history=world: m.market_id, None)]  # a lambda's default, no closure
+    for strategy in holders:
+        with pytest.raises(TypeError, match="holds data of its own"):
+            run(strategy, world, hypothesis="H0.synthetic", split="train", isolate=False, **lab)
+    assert lab["registry"].trials() == []
+    r = run(rs.KeyThenHistory(lambda m: m.market_id, [1, 2]), world, hypothesis="H0.synthetic", split="train",
+            isolate=False, **lab)  # a lambda and plain values still run
+    assert r.n_bets == 80
+    assert len(lab["registry"].trials()) == 1
+
+
 def test_getstate_cannot_reach_the_full_dataset(lab, world):
     # review 09, D: pickling (and the in-process copy) runs the strategy's __getstate__ inside run
     assert max(world.days) >= SPEC.holdout_from  # the caller's data has holdout dates
@@ -99,6 +126,19 @@ def test_getstate_cannot_reach_the_full_dataset(lab, world):
     assert max(found) < SPEC.validation_from < SPEC.holdout_from
 
 
+def test_strategy_attributes_cannot_reach_the_full_dataset(lab, world):
+    # Review 11, Q (N11): `name` and `params` can be properties, and run reads them, so they run in run's frame
+    assert max(world.days) >= SPEC.holdout_from  # the caller's data has holdout dates
+    rs.NamedFromTheStack.found.clear()
+    for isolate in (True, False):
+        r = run(rs.NamedFromTheStack(), world, hypothesis="H0.synthetic", split="train", isolate=isolate, **lab)
+        assert r.strategy == "named_from_the_stack"
+    found = list(rs.NamedFromTheStack.found)
+    rs.NamedFromTheStack.found.clear()
+    assert {which for which, _ in found} == {"name", "params"}  # both looked, and found run's frame
+    assert max(day for _, day in found) < SPEC.validation_from < SPEC.holdout_from
+
+
 def test_past_fills_cannot_be_rewritten(lab, world):
     # review 09, E: every settled bet keeps the side it was ordered with (No)
     r = run(rs.FillRewriter(), world, hypothesis="H0.synthetic", split="train", **lab)
@@ -109,6 +149,42 @@ def test_past_fills_cannot_be_rewritten(lab, world):
     inside = run(rs.FillRewriter(), world, hypothesis="H0.synthetic", split="train", isolate=False, **lab)
     assert {b["side"] for b in inside.bets} == {"yes", "no"}
     assert "the strategy can alter fills" in "\n".join(inside.lines())
+
+
+def test_forged_child_messages_are_refused(lab, world):
+    # Review 11, L: the parent unpickles only plain values, Fills, times and built-in exceptions, and checks every fill
+    # against its own copy of the data, decision by decision. Each forgery below is caught by one check.
+    rs.PLANTED.clear()
+    cases = [
+        (rs.Backdater(), "dated .* as part of the decision at"),
+        (rs.ParentForger(), "won't read"),
+        (rs.ParentForger("exception"), r"raised ValueError.*which isn't rebuilt"),
+        (rs.ForgesOneFill("closed"), "isn't open for betting"),
+        (rs.ForgesOneFill("stale"), "older than max_quote_age"),
+        (rs.ForgesOneFill("mid"), "the quote there gives"),
+        (rs.ForgesOneFill("age"), "the quote there gives"),
+        (rs.ForgesOneFill("size"), "size must be"),
+        (rs.ForgesOneFill("extra"), "more decisions than the 80"),
+        (rs.ForgesOneFill("short"), "finished after 0 of 80 decisions"),
+    ]
+    for strategy, match in cases:
+        with pytest.raises(ChildProcessError, match=match):
+            run(strategy, world, hypothesis="H0.synthetic", split="train", **lab)
+    assert rs.PLANTED == []  # plant() never ran in this process
+    assert [t["status"] for t in lab["registry"].trials()] == ["raised: ChildProcessError"] * len(cases)
+    # Honest data in other types still runs: numpy mids and ZoneInfo times (as pandas or an adapter would give) come
+    # back as plain floats and UTC datetimes, and the same bets as plain data.
+    small = make_world(days=120, markets_per_day=3, edge_sd=0.0, seed=5)
+    utc, new_york = ZoneInfo("UTC"), ZoneInfo("America/New_York")
+    numpy_mids = Dataset(small.markets, [replace(q, mid=np.float64(q.mid)) for q in small.quotes], small.signals,
+                         small.outcomes)
+    zoned = Dataset([replace(m, decide_at=m.decide_at.astimezone(new_york)) for m in small.markets],
+                    [replace(q, ts=q.ts.astimezone(utc)) for q in small.quotes], small.signals, small.outcomes)
+    plain = run(buy_every_yes, small, hypothesis="H0.synthetic", split="train", **lab)
+    for other in (numpy_mids, zoned):
+        r = run(buy_every_yes, other, hypothesis="H0.synthetic", split="train", **lab)
+        assert r.bets == plain.bets and r.n_bets == 80 * 3
+        assert {(type(b["mid"]), b["t"].tzinfo) for b in r.bets} == {(float, timezone.utc)}
 
 
 def test_isolated_passes_use_a_fixed_hash_seed(lab, world):

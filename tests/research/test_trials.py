@@ -326,3 +326,27 @@ def test_verify_rejects_a_line_without_prev(tmp_path):
     path.write_text(json.dumps(rec, sort_keys=True) + "\n", encoding="utf-8")
     with pytest.raises(RegistryError, match="line 1"):
         reg.verify()
+
+
+def test_pins_are_checked_inside_the_lock(tmp_path, monkeypatch):
+    # Review 11, Q (N10b): read outside the lock, two workers starting a family's first trials at once with
+    # different settings could both get in. While the pins are checked, a second handle can't take the lock.
+    reg = TrialRegistry(tmp_path / "trials.jsonl")
+    lock = tmp_path / "trials.jsonl.lock"
+    check, held = trials._check_pinned, []
+
+    def check_while_locked(*args, **kwargs):
+        with open(lock, "a+b") as f:
+            free = _try_lock(f)
+            if free:
+                trials._unlock(f)
+        held.append(not free)
+        return check(*args, **kwargs)
+
+    monkeypatch.setattr(trials, "_check_pinned", check_while_locked)
+    add(reg, "H2")
+    start(reg, "H2")
+    with pytest.raises(RegistryError, match="costs"):
+        add(reg, "H2.b", costs={"added": 0.0, "fee_rate": 0.0})
+    assert held == [True, True, True]
+    assert reg.counts() == {"H2": 2}
