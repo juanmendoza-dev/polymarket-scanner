@@ -125,6 +125,31 @@ class CarriesData:
         return []
 
 
+class LooksUpTheStack:
+    """Its __getstate__ runs in the caller's process, when the harness pickles or copies it (review 09, D). It looks
+    only at frames of `harness.run`, so it checks run itself and not the test's own frame, and records the latest
+    date of every Dataset it finds there."""
+
+    found: list = []  # a class attribute: __getstate__ runs in the caller's process, where the test can read it
+
+    def __getstate__(self):
+        import inspect
+
+        from pmscan.research import harness
+        from pmscan.research.strategy import Dataset
+
+        frame = inspect.currentframe()
+        while frame is not None:
+            if frame.f_code is harness.run.__code__:
+                LooksUpTheStack.found += [max(m.day for m in v.markets) for v in frame.f_locals.values()
+                                          if isinstance(v, Dataset)]
+            frame = frame.f_back
+        return self.__dict__
+
+    def __call__(self, view):
+        return []
+
+
 # ---- single orders, for checking how one fill is priced or refused ----
 
 def buy_every_no(view):

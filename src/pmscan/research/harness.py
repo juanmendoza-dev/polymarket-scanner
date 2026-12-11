@@ -380,6 +380,10 @@ def run(strategy: Strategy, data: Dataset, *, hypothesis: str, split: str, seale
         visible_days = sealed.train_days(data.days) + sorted(bet_days)
     visible = data.restrict(visible_days)
     bettable = frozenset(m.market_id for m in visible.markets if m.day in bet_days)
+    # From here on strategy code can run (a `name` property, `__getstate__` while pickling, the passes themselves),
+    # and it could look up the stack. This frame holds only what the run may see. The caller's frame still holds
+    # whatever it loaded: loading through SealedSplit.visible() is what keeps holdout rows out of the process.
+    del data
     name = getattr(strategy, "name", None) or getattr(strategy, "__name__", None) or type(strategy).__name__
     # Refused before the trial starts (it never ran): a strategy that can't be sent to a fresh process, or that holds
     # a Dataset or Outcome of its own. In-process, a dry run checks the second.

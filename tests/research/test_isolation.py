@@ -85,6 +85,18 @@ def test_strategy_holding_a_dataset_is_refused(lab, world):
     assert len(lab["registry"].trials()) == 1
 
 
+def test_getstate_cannot_reach_the_full_dataset(lab, world):
+    # review 09, D: pickling (and the in-process copy) runs the strategy's __getstate__ inside run
+    assert max(world.days) >= SPEC.holdout_from  # the caller's data has holdout dates
+    rs.LooksUpTheStack.found.clear()
+    for isolate in (True, False):
+        run(rs.LooksUpTheStack(), world, hypothesis="H0.synthetic", split="train", isolate=isolate, **lab)
+    found = list(rs.LooksUpTheStack.found)
+    rs.LooksUpTheStack.found.clear()
+    assert found  # it did find run's frame, and the train data there
+    assert max(found) < SPEC.validation_from < SPEC.holdout_from
+
+
 def test_instance_state_starts_fresh_each_pass(lab, world):
     for isolate in (False, True):
         s = rs.StopsAfter(50)
