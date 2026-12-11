@@ -118,7 +118,7 @@ Test `test_simulated_p_hand_values` (0.07s). It writes the week t out again by h
   - `short`: says done after one decision.
 - The test also checks `PLANTED == []` in the parent, and that every trial is "raised: ChildProcessError".
 
-### M. The dry run looks past a lambda (important), `8fa074b`
+### M. The dry run looks past a lambda (important), `8fa074b` and `3f0ef1d`
 
 - `_Guard(dry_run=True)`, used only in process, now stands in for these instead of stopping at them:
   - every `FunctionType`: its closure cells, defaults, kwdefaults and `__dict__`;
@@ -129,7 +129,7 @@ Test `test_simulated_p_hand_values` (0.07s). It writes the week t out again by h
 - The isolated path (`pickled`) is unchanged.
 - The stand-in function itself is let through by name. Without that, it stood in for itself forever: an infinite recursion that the old `except Exception: pass` swallowed silently. Caught by the existing closure test.
 - **Test** `test_in_process_dry_run_sees_past_a_lambda`:
-  - `KeyThenHistory` (in `research_strategies.py`) with a lambda key then a `Dataset`, then the same with a `threading.Lock`, a local-class instance holding the data, and a lambda with an `Outcome` list in its `__dict__`. All four are refused in process, with 0 trials logged.
+  - `KeyThenHistory` (in `research_strategies.py`) with a lambda key then a `Dataset`, then the same with a `threading.Lock`, a local-class instance holding the data, a lambda with an `Outcome` list in its `__dict__`, and a lambda whose default holds the data (added in `3f0ef1d` after M1 survived). All five are refused in process, with 0 trials logged.
   - The lambda with plain values still runs: 80 bets.
 
 ### P. The fill-rewrite test finds lists no frame names (important), `038be62`
@@ -166,11 +166,67 @@ Test `test_simulated_p_hand_values` (0.07s). It writes the week t out again by h
 
 ## Mutation re-check
 
-MUTATION_TABLE
+The runner is 09's appendix, rebuilt in this session's scratchpad (11's own copy wasn't available to me), with two extensions: a mutation may make several edits, and edits may touch test files. It works on a fresh `git archive` of `src`, `tests` and `pyproject.toml` at `1f2d8bb`, the last code and docs commit. For each mutation it asserts that every pattern occurs exactly once and that the file changed, then runs `tests/research` with `-c <copy>/pyproject.toml --rootdir <copy> -p no:cacheprovider` and a pre-created `--basetemp`, 5 at a time.
+
+MX proves the copy is imported. L1-L9, RE and RC change code that runs in, or decides what reaches, the spawned child or the parent's reading of it, and they turn red, so the children use the copy too.
+
+**Result: every fix, reverted, turns its own test red, and all seven of 11's survivors are now caught.** One mutation (M1) survived the first run. It showed a missing case, which `3f0ef1d` adds, and M0-M3 were rerun on a fresh copy with that test.
+
+| id | mutation | result | caught by |
+|---|---|---|---|
+| M0 | none (control) | 123 passed (115 before this round) | |
+| MX | `raise ImportError` at the top of the copied `strategy.py` | 5 collection errors | proves the copy is imported |
+| K | the costs check is `if False:` (fix 1 reverted) | 1 failed | `test_negative_costs_are_refused` |
+| Na | the plain-type check is `if False:` | 1 failed | `test_settings_must_be_plain_types` |
+| Nb | no rebuild of `max_quote_age` and `costs` | 1 failed | `test_settings_must_be_plain_types` (the `Rebate` part) |
+| A2 | `p_value` simulates independent bets again (fix 3 reverted) | 2 failed | `test_null_holds_for_week_clustered_prices`, and `test_null_holds_for_skewed_prices` (its run no longer matches `p_value`) |
+| A2b | only `run` simulates independent bets again | 1 failed | `test_null_holds_for_skewed_prices` (the call-site check) |
+| A2c | the shock is sized from the ICC estimate, not the bound | 1 failed | `test_null_holds_for_week_clustered_prices` |
+| N2 | `(hits + 1) / SIM_DRAWS` → `hits / SIM_DRAWS` (p can be 0) | 1 failed | `test_simulated_p_hand_values` |
+| N3 | the stop counts one sample too many | 1 failed | `test_simulated_p_hand_values` |
+| N4 | `SIM_HITS = 5` | 1 failed | `test_simulated_p_hand_values` |
+| N5 | ties and NaN count for the strategy (`t > observed`) | 2 failed | `test_simulated_p_hand_values`, `test_null_holds_for_week_clustered_prices` |
+| L1 | `find_class` allows everything (`super().find_class`) | 1 failed | `test_forged_child_messages_are_refused` |
+| L2 | messages read with plain `pickle.loads` | 1 failed | same |
+| L3 | exceptions read with plain `pickle.loads` | 1 failed | same |
+| L4 | no check that a fill's `t` is its step's decision time | 1 failed | same (`Backdater`) |
+| L5 | no check of size, mid and quote age against the parent's fill | 1 failed | same (`mid`, `age`) |
+| L6 | no check that the parent's fill isn't stale | 1 failed | same (`stale`) |
+| L7 | no check for steps past the last decision | 1 failed | same (`extra`) |
+| L8 | no check that "done" comes after the last decision | 1 failed | same (`short`) |
+| L9 | `OrderError` and `LookaheadError` not rebuilt by name | 4 failed | `test_only_order_instances_are_accepted`, `test_bad_sizes_are_refused`, `test_fill_costing_a_dollar_or_more_is_refused`, `test_fill_refuses_bad_side_and_missing_quote` |
+| M1 | the dry run stands in only for functions with a closure | survived the first run; **1 failed** on the rerun | `test_in_process_dry_run_sees_past_a_lambda` (the lambda-default case, `3f0ef1d`) |
+| M2 | an object pickle refuses ends the dry run (`raise`) | 1 failed | same |
+| M3 | a class defined in a function isn't looked into | 1 failed | same |
+| RE | (11's variant) the child runs `list(decisions(...))`, then sends every step | 2 failed | `test_past_fills_cannot_be_rewritten` (on the sides), and `test_forged_child_messages_are_refused`: `Backdater`'s steps now arrive before any of the child's, line up with the first decisions, where they are valid fills, and are stopped only by the step count ("more decisions than the 80") |
+| N10b | pins checked on `checked()` read outside the lock | 1 failed | `test_pins_are_checked_inside_the_lock` |
+| N11 | `name` read before `del data` | 1 failed | `test_strategy_attributes_cannot_reach_the_full_dataset` |
+| RA | `_larger` returns the t's p | 2 failed | `test_null_holds_for_skewed_prices`, `test_null_holds_for_week_clustered_prices` |
+| N1 | `max(p_t, p_sim)` → `min` | 2 failed | same two |
+| RC | the pickler lets a `Dataset` or `Outcome` through | 2 failed | `test_strategy_holding_a_dataset_is_refused`, `test_in_process_dry_run_sees_past_a_lambda` |
+| RD | `del data` → `pass` | 2 failed | `test_getstate_cannot_reach_the_full_dataset`, `test_strategy_attributes_cannot_reach_the_full_dataset` |
+
+Run times were 69-85s each, with five running at once. Not rerun this round: the other rows of 10's and 11's tables (RB1, RB2, RF, RG, the X rows, N6-N9, N12, N14, N15). Their tests are unchanged and pass (M0), but that doesn't show each of those mutations would still be caught.
 
 ## Test counts and timings
 
-TIMINGS
+On the Mac, with nothing else running for the measured runs. "Before" for `tests/research` is a `git archive` copy of `5ad1288` run the same way as the mutations. The full suite can't run from such a copy (it needs `config.toml`), so its "before" is this session's first run in the worktree.
+
+| | before (`5ad1288`) | after |
+|---|---|---|
+| `uv run pytest` | 427 passed in 79.4s | 435 passed in 83.8s |
+| `tests/research` | 115 passed in 31.5s | 123 passed in 64.0s |
+
+The slowest tests after the change:
+
+| test | time | note |
+|---|---|---|
+| `test_null_holds_for_week_clustered_prices` | 18.8s | new; 6,000 null p-values plus 50 52-week edge samples. The prompt expected about 12s, which was the null part on today's code |
+| `test_null_holds_for_skewed_prices` | 7.7s | was 3.4s: with a bound above 0, independent nulls now use the shock's normal draws |
+| `test_past_fills_cannot_be_rewritten` | 3.9s | was about the same; it now walks `gc.get_objects()` at every decision |
+| `test_forged_child_messages_are_refused` | 2.2s | new |
+
+The other five new tests take under 1.5s each. A strong-edge run pays the full 20,000 simulated samples with normal draws: on the 52-week, 1,040-bet edge it is about 0.13s per `simulated_p`.
 
 ## Skipped, and why
 
