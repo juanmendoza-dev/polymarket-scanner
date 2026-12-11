@@ -113,7 +113,7 @@ Test `test_simulated_p_hand_values` (0.07s). It writes the week t out again by h
   - Still refused: a strategy's own exception holding numpy values or `ZoneInfo` objects arrives as `ChildProcessError`, with its summary and traceback.
 - **Minor hardening.** A dead pipe raising `OSError` (`BrokenPipeError`, `ConnectionResetError`; 11's Windows item 4) is treated like `EOFError`.
 - **Probe on today's code.** `Backdater` wins 780 of 780 (p = 0.00005) and passes. `ParentForger` wins 800 of 800 and passes. The exception route runs `plant()` in the parent. After the fix, all three raise `ChildProcessError`, and `plant()` never runs in the parent.
-- **Test** `test_forged_child_messages_are_refused` (2.5s): 11's `Backdater` and `ParentForger` (both routes), plus `ForgesOneFill(what)`. Each forgery is caught by exactly one check, matched on that check's message, so dropping one check fails it (L4-L8 below):
+- **Test** `test_forged_child_messages_are_refused` (3.0s): 11's `Backdater` and `ParentForger` (both routes), plus `ForgesOneFill(what)`. Each forgery is caught by exactly one check, matched on that check's message, so dropping one check fails it (L4-L8 below):
   - `closed`: a market that already resolved;
   - `stale`: a 21-hour-old quote;
   - `mid` + 1c;
