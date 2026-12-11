@@ -2,8 +2,10 @@
 
 At every decision time the strategy is asked for orders, which are committed as plain `Fill`s. `run_passes` runs
 the real pass and the placebo pass, each in its own spawned process by default, so a strategy's module globals and
-class attributes start clean in every pass and every trial, and the process holds only that pass's data (what the
-harness sends; a module that loads data when it's imported brings its own). Each decision's fills go to the parent
+class attributes start clean in every pass and every trial. The harness sends the process only that pass's data, but
+a strategy module that loads data when it's imported brings its own, and code in the caller's process (`__getstate__`
+while pickling, or a pass with isolate=False) can walk the stack to whatever the caller loaded: loading through
+`SealedSplit.visible()` is what keeps holdout rows out of the process. Each decision's fills go to the parent
 as soon as they're made, and the parent builds the pass, so nothing the strategy does later can change them. This
 module imports only `strategy`, so a spawned pass starts quickly.
 
@@ -181,7 +183,8 @@ def check_holds_no_data(strategy: Strategy) -> None:
 def _child(conn, blob: bytes, data: Dataset, bettable: frozenset[str], costs: Costs,
            max_quote_age: timedelta) -> None:
     """One pass in a fresh interpreter. The strategy is unpickled here, so module globals and class attributes
-    start clean, and nothing but this pass's data is in the process. Each decision's fills are sent to the parent
+    start clean. The harness sends only this pass's data (a strategy module that loads data on import brings its
+    own; see the module docstring). Each decision's fills are sent to the parent
     as soon as they're committed (pickled as they're sent), so changing them later in this process changes nothing
     the parent holds."""
     try:

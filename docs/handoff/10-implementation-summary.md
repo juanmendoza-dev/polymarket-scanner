@@ -1,6 +1,6 @@
 # 10: fixes for review 09 (research harness)
 
-Agent 2, on the Mac, 2026-12-10. Built from the Agent 2 prompt for 09 and `09-review-findings.md`. Start: `8ab3d82`. Work was done in the `fix09` worktree, one commit per fix, each pushed, then landed on `main` with `gwt land` (`--no-ff`).
+Agent 2, on the Mac, 2026-12-10. Built from the Agent 2 prompt for 09 and `09-review-findings.md`. Start: `8ab3d82`. Work was done in the `fix09` worktree (branch `fix09-work`), one commit per fix, each pushed. Landing on `main` with `gwt land` (`--no-ff`) comes after this file is committed.
 
 **Count: 413 → 427 passed** under `uv run pytest` (14 new test functions, one per name in the prompt, no `parametrize`). `tests/research` alone: 101 → 115. Nothing skipped or xfailed, and no test deleted.
 
@@ -155,7 +155,9 @@ On the Mac. The machine was under heavy load for part of the session (load avera
 | `uv run pytest` | 413 passed in 73.3s | 427 passed in 56.7s |
 | `tests/research` | 101 passed in 27.4s | 115 passed in 36.0s |
 
-08 measured the "before" suite at 44.4s and 24.7s on a quiet machine. The slowest new test is `test_null_holds_for_skewed_prices` at 3.7s (6,000 p-values). Strong-edge runs now pay the full 20,000 simulated samples (about 0.1-0.3s each); runs without an edge stop after a few hundred.
+08 measured the "before" suite at 44.4s and 24.7s on a quiet machine. The slowest new test is `test_null_holds_for_skewed_prices` at 3.7s (6,000 p-values). Strong-edge runs now pay the full 20,000 simulated samples. Measured on the Mac (load average about 6), 5 calls each:
+- `SignalEdge` on the test's edge world: 1,466 bets, simulated p = 0.00005 (the floor), 0.20s per `simulated_p`.
+- `buy_every_yes` with no edge: 8,000 bets, p = 0.98, 0.008s; it stops after a few hundred samples.
 
 ## Skipped, and why
 
