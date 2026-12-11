@@ -3,15 +3,18 @@ the next, or from one trial to the next. By default each pass runs in a fresh in
 
 import os
 import threading
-from datetime import date
+from dataclasses import replace
+from datetime import date, timezone
+from zoneinfo import ZoneInfo
 
+import numpy as np
 import pytest
 
 import research_strategies as rs
 from pmscan.research.harness import run
 from pmscan.research.holdout import SealedSplit, SplitSpec, fix_split
-from pmscan.research.strategy import Order
-from pmscan.research.synthetic import SignalEdge, make_world
+from pmscan.research.strategy import Dataset, Order
+from pmscan.research.synthetic import SignalEdge, buy_every_yes, make_world
 from pmscan.research.trials import TrialRegistry
 
 SPEC = SplitSpec(holdout_from=date(2026, 7, 20), validation_from=date(2026, 6, 20))  # 80 train dates
@@ -169,6 +172,19 @@ def test_forged_child_messages_are_refused(lab, world):
             run(strategy, world, hypothesis="H0.synthetic", split="train", **lab)
     assert rs.PLANTED == []  # plant() never ran in this process
     assert [t["status"] for t in lab["registry"].trials()] == ["raised: ChildProcessError"] * len(cases)
+    # Honest data in other types still runs: numpy mids and ZoneInfo times (as pandas or an adapter would give) come
+    # back as plain floats and UTC datetimes, and the same bets as plain data.
+    small = make_world(days=120, markets_per_day=3, edge_sd=0.0, seed=5)
+    utc, new_york = ZoneInfo("UTC"), ZoneInfo("America/New_York")
+    numpy_mids = Dataset(small.markets, [replace(q, mid=np.float64(q.mid)) for q in small.quotes], small.signals,
+                         small.outcomes)
+    zoned = Dataset([replace(m, decide_at=m.decide_at.astimezone(new_york)) for m in small.markets],
+                    [replace(q, ts=q.ts.astimezone(utc)) for q in small.quotes], small.signals, small.outcomes)
+    plain = run(buy_every_yes, small, hypothesis="H0.synthetic", split="train", **lab)
+    for other in (numpy_mids, zoned):
+        r = run(buy_every_yes, other, hypothesis="H0.synthetic", split="train", **lab)
+        assert r.bets == plain.bets and r.n_bets == 80 * 3
+        assert {(type(b["mid"]), b["t"].tzinfo) for b in r.bets} == {(float, timezone.utc)}
 
 
 def test_isolated_passes_use_a_fixed_hash_seed(lab, world):

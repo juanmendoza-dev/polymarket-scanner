@@ -42,8 +42,9 @@ _WHERE = ("A fresh interpreter imports the strategy by name: define it in a .py 
 
 @dataclass(frozen=True)
 class Fill:
-    """A committed order, copied into plain values when it was made. Settlement reads only this, never the
-    strategy's Order object, which the strategy still holds and could change."""
+    """A committed order, copied into plain values when it was made: floats, and the decision time as a datetime in
+    UTC, whatever types the data used. Settlement reads only this, never the strategy's Order object, which the
+    strategy still holds and could change."""
 
     market_id: str
     side: str
@@ -51,6 +52,13 @@ class Fill:
     t: datetime  # the decision time
     mid: float  # mid of the side bought
     quote_age_min: float
+
+
+def _plain_utc(t: datetime) -> datetime:
+    """t as a plain datetime in UTC. A pass sends fills back as plain values only, so a decision time with another
+    tzinfo (ZoneInfo, a pandas Timestamp) is turned into this, the same way in the pass and in the parent."""
+    u = t.astimezone(timezone.utc)
+    return datetime(u.year, u.month, u.day, u.hour, u.minute, u.second, u.microsecond, tzinfo=timezone.utc)
 
 
 def fill(order: Order, view: View, open_ids: set[str], max_quote_age: timedelta) -> Fill | None:
@@ -75,7 +83,7 @@ def fill(order: Order, view: View, open_ids: set[str], max_quote_age: timedelta)
     if not cost < 1:
         raise OrderError(f"{side} on {market_id} at mid {mid:.4f} costs {cost:.4f} a share with the added cost and "
                          "fee: a share that pays $1 can't make money at $1 or more")
-    return Fill(market_id, side, float(size), view.t, mid, age.total_seconds() / 60)
+    return Fill(market_id, side, float(size), _plain_utc(view.t), float(mid), age.total_seconds() / 60)
 
 
 @dataclass(frozen=True)
