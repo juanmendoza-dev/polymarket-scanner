@@ -2,6 +2,7 @@
 the next, or from one trial to the next. By default each pass runs in a fresh interpreter."""
 
 import os
+import threading
 from datetime import date
 
 import pytest
@@ -84,6 +85,28 @@ def test_strategy_holding_a_dataset_is_refused(lab, world):
         run(closure, world, hypothesis="H0.synthetic", split="train", isolate=False, **lab)
     assert lab["registry"].trials() == []
     run(rs.CarriesData([1, 2]), world, hypothesis="H0.synthetic", split="train", isolate=False, **lab)  # plain values
+    assert len(lab["registry"].trials()) == 1
+
+
+def test_in_process_dry_run_sees_past_a_lambda(lab, world):
+    # Review 11, M: in process, the check stopped at the first thing it couldn't pickle, so data held behind it
+    # reached the run. Each holder here puts something unpicklable first.
+    class Local:  # a class defined in a function can't be pickled either
+        pass
+
+    local = Local()
+    local.history = world
+    cached = lambda m: m.market_id  # noqa: E731
+    cached.cache = {"outcomes": list(world.outcomes)}
+    holders = [rs.KeyThenHistory(lambda m: m.market_id, world), rs.KeyThenHistory(threading.Lock(), world),
+               rs.KeyThenHistory(lambda m: m.market_id, local), rs.KeyThenHistory(cached, None)]
+    for strategy in holders:
+        with pytest.raises(TypeError, match="holds data of its own"):
+            run(strategy, world, hypothesis="H0.synthetic", split="train", isolate=False, **lab)
+    assert lab["registry"].trials() == []
+    r = run(rs.KeyThenHistory(lambda m: m.market_id, [1, 2]), world, hypothesis="H0.synthetic", split="train",
+            isolate=False, **lab)  # a lambda and plain values still run
+    assert r.n_bets == 80
     assert len(lab["registry"].trials()) == 1
 
 

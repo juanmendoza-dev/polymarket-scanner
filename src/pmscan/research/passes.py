@@ -23,6 +23,7 @@ import math
 import multiprocessing
 import os
 import pickle
+import sys
 import traceback
 import types
 from contextlib import contextmanager
@@ -126,8 +127,28 @@ class HeldDataError(TypeError):
     the View, so a strategy built with the caller's data, holdout rows and all, is refused before the trial starts."""
 
 
-def _closure_contents(*parts) -> None:
-    """Stand-in for a closure in the in-process dry run, so pickling goes on into what the closure captured."""
+def _contents(*parts) -> None:
+    """Stand-in in the in-process dry run for something that can't be pickled (a function, a class defined in a
+    function, a lock), so pickling goes on into what it holds instead of stopping there."""
+
+
+def _importable(cls: type) -> bool:
+    """Whether pickle can save the class by name, as it does for a class defined at module level."""
+    try:
+        found = sys.modules[cls.__module__]
+        for part in cls.__qualname__.split("."):
+            found = getattr(found, part)
+    except (KeyError, AttributeError):
+        return False
+    return found is cls
+
+
+def _held(obj) -> tuple:
+    """What an object that can't be pickled holds: its __dict__ and the values in its slots."""
+    attrs = getattr(obj, "__dict__", None)
+    slots = [getattr(obj, name) for cls in type(obj).__mro__ for name in getattr(cls, "__slots__", ())
+             if isinstance(name, str) and name not in ("__dict__", "__weakref__") and hasattr(obj, name)]
+    return (dict(attrs) if isinstance(attrs, (dict, types.MappingProxyType)) else None), slots
 
 
 class _Discard:
@@ -136,12 +157,14 @@ class _Discard:
 
 
 class _Guard(pickle.Pickler):
-    """Pickles a strategy, refusing any Dataset or Outcome inside it. With `closures`, it also looks into what
-    closures captured (they can't be sent to a fresh process, but the in-process dry run can check them)."""
+    """Pickles a strategy, refusing any Dataset or Outcome inside it. With `dry_run` (the in-process check), nothing
+    is sent anywhere, so it also looks inside what a fresh process couldn't be sent: every function (what its closure
+    captured, its defaults and its attributes), a class defined in a function (its namespace), and any object pickle
+    refuses (its __dict__ and slots). Modules aren't looked into."""
 
-    def __init__(self, file, closures: bool = False):
+    def __init__(self, file, dry_run: bool = False):
         super().__init__(file, protocol=pickle.HIGHEST_PROTOCOL)
-        self._closures = closures
+        self._dry_run = dry_run
 
     def reducer_override(self, obj):
         if isinstance(obj, (Dataset, Outcome)):
@@ -150,15 +173,24 @@ class _Guard(pickle.Pickler):
                 "the View, which keeps out what it may not see; a strategy built with the caller's data would carry "
                 "every row into the run, holdout rows included. Build it without data, and fit on view.resolved() "
                 "during the run")
-        if self._closures and isinstance(obj, types.FunctionType) and obj.__closure__:
+        if not self._dry_run or obj is _contents:  # the stand-in itself is saved by name
+            return NotImplemented
+        if isinstance(obj, types.FunctionType):
             cells = []
-            for c in obj.__closure__:
+            for c in obj.__closure__ or ():
                 try:
                     cells.append(c.cell_contents)
                 except ValueError:  # an empty cell
                     pass
-            return _closure_contents, (tuple(cells), obj.__defaults__, obj.__kwdefaults__)
-        return NotImplemented
+            return _contents, (tuple(cells), obj.__defaults__, obj.__kwdefaults__, getattr(obj, "__dict__", None))
+        if isinstance(obj, types.ModuleType):
+            return _contents, ()
+        if isinstance(obj, type):
+            return NotImplemented if _importable(obj) else (_contents, (dict(vars(obj)),))
+        try:
+            return obj.__reduce_ex__(pickle.HIGHEST_PROTOCOL)  # what pickling would do with it anyway
+        except Exception:
+            return _contents, _held(obj)
 
 
 def pickled(strategy: Strategy) -> bytes:
@@ -178,12 +210,12 @@ def pickled(strategy: Strategy) -> bytes:
 
 
 def check_holds_no_data(strategy: Strategy) -> None:
-    """The in-process mode's dry run of `pickled`: raises HeldDataError if the strategy, or what its closures
-    captured, holds a Dataset or Outcome. Anything else that stops pickling (a lock, a generator, a function defined
-    inside a closure's cell) is ignored, because an in-process run doesn't need to pickle; the check then stops
-    there. Module globals aren't looked at."""
+    """The in-process mode's dry run of `pickled`: raises HeldDataError if the strategy holds a Dataset or Outcome,
+    looking past what can't be pickled (see _Guard), since an in-process run doesn't need to pickle. Module globals
+    aren't looked at, nor what a generator's frame holds. An object whose own pickling breaks in some other way (a
+    __reduce__ that returns nonsense) still ends the check there."""
     try:
-        _Guard(_Discard(), closures=True).dump(strategy)
+        _Guard(_Discard(), dry_run=True).dump(strategy)
     except HeldDataError:
         raise
     except Exception:

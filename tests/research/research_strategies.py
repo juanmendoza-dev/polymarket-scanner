@@ -125,6 +125,20 @@ class CarriesData:
         return []
 
 
+class KeyThenHistory:
+    """A sort key and some history, set in that order: a likely notebook pattern (review 11, M). The in-process dry
+    run used to stop at a key it couldn't pickle and never see the history. Bets Yes on the first new market by the
+    key."""
+
+    def __init__(self, key, history):
+        self.key = key
+        self.history = history
+
+    def __call__(self, view):
+        fresh = sorted((m for m in view.open_markets() if m.decide_at == view.t), key=self.key)
+        return [Order(m.market_id, "yes", 2.0) for m in fresh[:1]]
+
+
 class LooksUpTheStack:
     """Its __getstate__ runs in the caller's process, when the harness pickles or copies it (review 09, D). It looks
     only at frames of `harness.run`, so it checks run itself and not the test's own frame, and records the latest
