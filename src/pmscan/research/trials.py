@@ -155,7 +155,8 @@ class TrialRegistry:
         with self._chain.locked():
             lines = self._chain.checked()
             trials = _merge(lines)
-            _check_split(trials, family, extra.get("split_sha"))
+            _check_pinned(trials, family, {"split_sha": extra.get("split_sha"),
+                                           "max_quote_age": extra.get("max_quote_age"), "costs": costs})
             commit, dirty = git_state(Path(__file__).resolve().parent)  # the repo of the code that ran
             rec = {
                 "record": record,
@@ -261,11 +262,21 @@ else:
         fcntl.flock(f.fileno(), fcntl.LOCK_UN)
 
 
-def _check_split(trials: list[dict], family: str, split_sha: str | None) -> None:
+PINNED = ("split_sha", "max_quote_age", "costs")  # fixed for a family by its first trial that records them
+
+
+def _check_pinned(trials: list[dict], family: str, values: dict) -> None:
+    """A family's split, quote age limit and costs can't change after it has searched: widening the quote age
+    lets stale (already moved) prices fill, and a family whose trials ran on different terms can't be compared.
+    An earlier trial without the field (an older log) isn't compared."""
     for t in trials:
-        if t["family"] == family and t.get("split_sha") not in (None, split_sha):
-            raise RegistryError(f"{family} was run with split {t['split_sha'][:12]} ({t['trial_id']}), this run uses "
-                                f"{str(split_sha)[:12]}: a family's split can't change after it has searched")
+        if t["family"] != family:
+            continue
+        for key in PINNED:
+            if t.get(key) not in (None, values.get(key)):
+                raise RegistryError(f"{family} was run with {key} {str(t[key])[:40]} ({t['trial_id']}), this run uses "
+                                    f"{str(values.get(key))[:40]}: a family's {key} can't change after it has "
+                                    "searched")
 
 
 def _now() -> str:

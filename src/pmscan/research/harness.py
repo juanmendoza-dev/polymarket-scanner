@@ -258,6 +258,7 @@ class Report:
     stale: int  # orders not filled: the latest quote was older than max_quote_age; not in n_bets
     never_open: int  # bettable markets that resolved at or before their own decision time, so were never offered
     max_quote_age: timedelta
+    costs: Costs
     quote_age_min: tuple[float | None, float | None]  # median and max age of the quotes the fills used, minutes
     curve: list[dict]
     break_even: float | None
@@ -272,6 +273,18 @@ class Report:
     def default_paths(self) -> bool:
         return (Path(self.log_path) == DEFAULT_PATH.resolve()
                 and Path(self.split_path).resolve() == DEFAULT_SPLIT.resolve())
+
+    @property
+    def non_default(self) -> list[str]:
+        """The run's settings that differ from the module defaults. A family keeps the values of its first trial."""
+        out = []
+        if self.max_quote_age != MAX_QUOTE_AGE:
+            out.append(f"max_quote_age {self.max_quote_age.total_seconds() / 60:,g} min (default "
+                       f"{MAX_QUOTE_AGE.total_seconds() / 60:,g})")
+        if self.costs != Costs():
+            out.append(f"costs {self.costs.added * 100:g}c added, fee rate {self.costs.fee_rate:g} (default "
+                       f"{Costs().added * 100:g}c, {Costs().fee_rate:g})")
+        return out
 
     @property
     def passes_bar(self) -> bool:
@@ -329,6 +342,7 @@ class Report:
             f"| placebo (signals shuffled within date) | {placebo} |",
             f"| break-even added cost (same picks) | {be} |",
             f"| isolation | {isolation} |",
+            *([f"| settings fixed for this family | {'; '.join(self.non_default)} |"] if self.non_default else []),
             *([] if self.default_paths else
               [f"| paths | trial log {self.log_path}, split {self.split_path}: not the repo's data/research, so "
                "this trial isn't in its count |"]),
@@ -435,7 +449,7 @@ def _evaluate(strategy: Strategy, blob: bytes | None, visible: Dataset, bettable
         bar=bar, placebo_bets=len(placebo_bets),
         placebo_profit_per_bet=headline["placebo_profit_per_bet"], placebo_informative=headline["placebo_informative"],
         placebo_problem=headline["placebo_problem"], unsettled=headline["unsettled"], stale=real.stale,
-        never_open=headline["never_open"], max_quote_age=max_quote_age,
+        never_open=headline["never_open"], max_quote_age=max_quote_age, costs=costs,
         quote_age_min=(headline["quote_age_median_min"], headline["quote_age_max_min"]), curve=curve,
         break_even=headline["break_even"], n_trials=n_trials, isolated=blob is not None, log_path=trial["log_path"],
         split_path=trial["split_path"], headline=headline, bets=bets,

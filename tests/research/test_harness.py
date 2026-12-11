@@ -543,6 +543,52 @@ def test_split_change_is_refused_by_run(tmp_path, edge_world):
     assert reg.counts() == {"H0": 2, "H7": 1}
 
 
+def report_text(r) -> str:
+    return "\n".join(r.lines())
+
+
+def test_quote_age_is_fixed_per_family(lab):
+    # Review 09, B: widening max_quote_age after a run with many stale orders lets moved prices fill again.
+    reg, world, wide = lab["registry"], one_market(DECIDE - timedelta(hours=1)), timedelta(days=2)
+    first = run(buy_every_yes, world, hypothesis="H0.synthetic", split="train", isolate=False, **lab)
+    assert "settings fixed for this family" not in report_text(first)
+    with pytest.raises(RegistryError, match="max_quote_age"):
+        run(buy_every_yes, world, hypothesis="H0.wider", split="train", max_quote_age=wide, isolate=False, **lab)
+    assert reg.count("H0") == 1  # refused before it started
+    other = run(buy_every_yes, world, hypothesis="H7.wide", split="train", max_quote_age=wide, isolate=False, **lab)
+    assert "| settings fixed for this family | max_quote_age 2,880 min (default 90) |" in report_text(other)
+    run(buy_every_yes, world, hypothesis="H7.again", split="train", max_quote_age=wide, isolate=False, **lab)
+    # an earlier trial without the field (a hand-appended one) isn't compared
+    reg.append(hypothesis="H8", strategy="s", params={}, split="train", fingerprint="x",
+               costs={"added": 0.02, "fee_rate": 0.01}, n_bets=0, headline={})
+    run(buy_every_yes, world, hypothesis="H8.a", split="train", max_quote_age=wide, isolate=False, **lab)
+    assert reg.counts() == {"H0": 1, "H7": 2, "H8": 2}
+    assert [t["max_quote_age"] for t in reg.trials() if t["family"] == "H7"] == [2 * 86400.0] * 2
+
+
+def test_costs_are_fixed_per_family(lab):
+    reg, world = lab["registry"], one_market(DECIDE - timedelta(hours=1))
+    run(buy_every_yes, world, hypothesis="H0.synthetic", split="train", isolate=False, **lab)
+    with pytest.raises(RegistryError, match="costs"):
+        run(buy_every_yes, world, hypothesis="H0.cheaper", split="train", costs=Costs(0.01, 0.01), isolate=False,
+            **lab)
+    with pytest.raises(RegistryError, match="costs"):
+        run(buy_every_yes, world, hypothesis="H0.dearer", split="train", costs=Costs(0.02, 0.02), isolate=False,
+            **lab)
+    assert reg.count("H0") == 1
+    other = run(buy_every_yes, world, hypothesis="H7.dear", split="train", costs=Costs(0.03, 0.01), isolate=False,
+                **lab)
+    assert "| settings fixed for this family | costs 3c added, fee rate 0.01 (default 2c, 0.01) |" in report_text(other)
+    run(buy_every_yes, world, hypothesis="H7.dear", split="train", costs=Costs(0.03, 0.01), isolate=False, **lab)
+    # hand-appended trials are held to it too
+    reg.append(hypothesis="H9", strategy="s", params={}, split="train", fingerprint="x",
+               costs={"added": 0.02, "fee_rate": 0.01}, n_bets=0, headline={})
+    with pytest.raises(RegistryError, match="costs"):
+        reg.append(hypothesis="H9.b", strategy="s", params={}, split="train", fingerprint="x",
+                   costs={"added": 0.0, "fee_rate": 0.0}, n_bets=0, headline={})
+    assert reg.counts() == {"H0": 1, "H7": 2, "H9": 1}
+
+
 # ---- pinning what review 07's surviving mutations changed ----
 
 def test_no_fill_is_priced_at_one_minus_the_yes_mid(lab):
