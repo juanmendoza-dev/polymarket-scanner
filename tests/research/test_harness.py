@@ -591,6 +591,24 @@ def test_costs_are_fixed_per_family(lab):
     assert reg.counts() == {"H0": 1, "H7": 2, "H9": 1}
 
 
+def test_negative_costs_are_refused(lab):
+    # Review 11, K: a negative added cost or fee rate is a rebate no taker fill gets, and with one a no-edge strategy
+    # passed the bar. Refused before the start line, in both modes, so nothing is logged.
+    world = one_market(DECIDE - timedelta(hours=1))
+    bad = [Costs(-0.05, 0.01), Costs(0.0, -0.5), Costs(-1e-9, 0.0), Costs(0.02, -1e-9), Costs(math.nan, 0.01),
+           Costs(0.02, math.nan), Costs(math.inf, 0.01), Costs(0.02, math.inf), Costs(-math.inf, 0.01)]
+    for costs in bad:
+        for isolate in (True, False):
+            with pytest.raises(ValueError, match="costs"):
+                run(buy_every_yes, world, hypothesis="H0.synthetic", split="train", costs=costs, isolate=isolate,
+                    **lab)
+    assert lab["registry"].trials() == []
+    r = run(buy_every_yes, world, hypothesis="H0.synthetic", split="train", costs=Costs(0.0, 0.0), isolate=False,
+            **lab)  # zero is fine
+    assert r.n_bets == 1 and r.bets[0]["cost"] == r.bets[0]["mid"]
+    assert len(lab["registry"].trials()) == 1
+
+
 # ---- pinning what review 07's surviving mutations changed ----
 
 def test_no_fill_is_priced_at_one_minus_the_yes_mid(lab):

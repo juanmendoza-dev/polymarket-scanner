@@ -369,6 +369,10 @@ def run(strategy: Strategy, data: Dataset, *, hypothesis: str, split: str, seale
     family_of(hypothesis)  # a misspelt id would start a family of its own
     if not isinstance(max_quote_age, timedelta) or max_quote_age < timedelta(0):
         raise ValueError(f"max_quote_age must be a timedelta of zero or more, got {max_quote_age!r}")
+    if not all(math.isfinite(x) and x >= 0 for x in (costs.added, costs.fee_rate)):
+        # every fill is a taker fill: a negative cost is a rebate it never gets, and makes a no-edge strategy pass
+        raise ValueError(f"costs must be finite and zero or more, got added {costs.added!r}, fee_rate "
+                         f"{costs.fee_rate!r}")
     if split not in ("train", "validation"):
         raise ValueError(f"split must be 'train' or 'validation', got {split!r}; the holdout isn't searched on")
     sealed = sealed if sealed is not None else SealedSplit()
