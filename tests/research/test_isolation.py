@@ -99,7 +99,8 @@ def test_in_process_dry_run_sees_past_a_lambda(lab, world):
     cached = lambda m: m.market_id  # noqa: E731
     cached.cache = {"outcomes": list(world.outcomes)}
     holders = [rs.KeyThenHistory(lambda m: m.market_id, world), rs.KeyThenHistory(threading.Lock(), world),
-               rs.KeyThenHistory(lambda m: m.market_id, local), rs.KeyThenHistory(cached, None)]
+               rs.KeyThenHistory(lambda m: m.market_id, local), rs.KeyThenHistory(cached, None),
+               rs.KeyThenHistory(lambda m, history=world: m.market_id, None)]  # a lambda's default, no closure
     for strategy in holders:
         with pytest.raises(TypeError, match="holds data of its own"):
             run(strategy, world, hypothesis="H0.synthetic", split="train", isolate=False, **lab)
