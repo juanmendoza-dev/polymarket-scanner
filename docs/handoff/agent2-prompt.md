@@ -28,7 +28,12 @@ You are **Agent 2**, the implementer. Read `AGENTS.md`, `docs/handoff/agents.md`
    - a p that holds when bets in a week share a shock, for example a simulation with a week-level shock sized from the observed spread of the week totals;
    - or a guard: when the week totals are more spread out than independent bets would give, the run can't pass, and a report row says why.
 
-   New test: `test_null_holds_for_week_clustered_prices`. Nulls 0.95 ± 0.04 and 0.80 ± 0.10 (each week's true win probability is price ± spread with equal chance, $1 bets, zero cost), 26 weeks × 20 bets, at α = 0.005 and 0.001. Each rate must be at most 1.5α + 2 binomial SEs for the seed count. Keep it under about 15s; it may need its own seed count. `test_null_holds_for_skewed_prices` must still pass unchanged. Record the method in the trial.
+   New test: `test_null_holds_for_week_clustered_prices`.
+   - **Null:** price 0.95, 16 ISO weeks × 20 bets, $1 bets, zero cost. Each week draws one true win probability, 0.99 or 0.91 with equal chance, and every bet that week wins with it. Seeds `random.Random(s)` for s in 0..5999, judged by `p_value`.
+   - **Limit:** at α = 0.005 and 0.001, rejections ≤ 6000 × (1.5α + 2·sqrt(α(1−α)/6000)), which is 55.9 and 13.9.
+   - **Calibrated by Agent 1:** today's code gives **75** and **26**, so this test must fail before your fix (check it). It takes about 12s.
+   - **Planted edge:** a planted edge built with the same week shocks (true win probability 0.99 or 0.95 instead of 0.99 or 0.91) must still pass the bar in a `run` or on `p_value` at α = 0.05. Put it in the same function. A guard that refuses every over-dispersed sample would block every real weather result, so the guard route has to meet this too.
+   - `test_null_holds_for_skewed_prices` must still pass unchanged. Record the method in the trial.
 4. **O, pin `simulated_p`.** New test: `test_simulated_p_hand_values`:
    - 11's three exact-enumeration cases (mean over about 50 seeds within 3 sds of the exact value);
    - a tie case, p = 1;
@@ -37,7 +42,8 @@ You are **Agent 2**, the implementer. Read `AGENTS.md`, `docs/handoff/agents.md`
 
    It must fail under 11's N2, N3, N4 and N5.
 5. **L, the parent trusts the child.**
-   - Messages and exceptions travel as bytes (`send_bytes`/`recv_bytes`). They are unpickled with a restricted `Unpickler` whose `find_class` allows only `Fill`, `datetime`, `timedelta`, `timezone` and plain builtins. A child's exception is rebuilt only if it's a built-in type; otherwise it becomes `ChildProcessError` with the summary and traceback.
+   - Messages and exceptions travel as bytes (`send_bytes`/`recv_bytes`). They are unpickled with a restricted `Unpickler` whose `find_class` allows exactly `pmscan.research.passes.Fill`, `datetime.datetime`, `datetime.timedelta`, `datetime.timezone` and a named list of built-in exception classes. Nothing else: never `builtins` in general (`eval`, `getattr` and `__import__` live there). Any other exception becomes `ChildProcessError` with the summary and traceback text.
+   - `reads` and `stale` stay self-reported by the child. A forged `reads > 0` dodges the X2 flag. Say so in the docs; no fix needed.
    - The parent checks every fill against its own world, decision by decision, in time order:
      - the market is bettable and open at `t`;
      - `t` is the decision time of that step;
