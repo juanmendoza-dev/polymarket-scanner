@@ -147,6 +147,8 @@ The code is right today. Nothing stops it from drifting.
 - **`SIM_SEED = 0` is fixed and public.** The p is deterministic for a given set of bets. A search loop can't change the seed, and every variant it tries is a trial, so picking up Monte Carlo luck (about 1/√50 relative at the stop) costs more than it gains. No fix needed. Recording a per-trial seed would make deliberate fitting to the stream harder.
 - **`_fixed_hash_seed` sets `os.environ` for the whole process.** Search workers in threads (not processes) can race on it. Say so in the docs, or take a module lock around starting the processes.
 - **Pins are per family.** A rename (`H5`) or a family whose first trial was `append`ed lets the first harness run pick any quote age: probe "H5 at 2 days" passed. That's built into per-family pins. **This is for the user to decide**: fix `max_quote_age` and `costs` once for the whole log (for example in `split.json`), since they describe the venue and the data, not a hypothesis.
+- **The 1/20,000 floor** matters only past 1,000 Bonferroni trials in a family, or 1,000 BH cells. Not an issue at H4's sizes.
+- **A2's test is calibrated.** At 26 weeks × 20 bets with 2,500 seeds, today's code stays under the limit, so that test would pass without a fix. The null in `agent2-prompt.md` (0.95 ± 0.04, 16 × 20, seeds 0-5999) gives 75 and 26 rejections against limits of 55.9 and 13.9 at α = 0.005 and 0.001. It takes 12s.
 - **Cost of the simulation** at the floor, a strong edge on the Mac: 5,000 bets take 0.6s, 20,000 take 2.5s, 50,000 take 7.2s. Fine.
 - X6 (the other pass isn't stopped) still survives without a test, as 10 says. Only time is lost.
 
