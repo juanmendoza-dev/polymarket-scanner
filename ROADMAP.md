@@ -25,7 +25,7 @@ Legend: `[x]` done, `[~]` in progress, `[ ]` not started, `[?]` unknown (needs c
 4. [ ] Tag `harness-v1`, run `pmscan backtest` once.
 5. [ ] Approve or change the proposed kill criteria for H2-H6 in `docs/hypotheses.md`.
 6. [ ] Clean up: delete remote branches `research-harness-work` and `automation-track-work` (merged / empty); on the PC run `gwt drop research-harness`.
-7. [~] Research harness (paused): reviews and fixes done through `docs/handoff/10-implementation-summary.md`. Before real data touches it: Agent 1 short re-check of doc 10 (`docs/handoff/agent1-prompt.md` is the old prompt, update it first), `uv run pytest` on the PC (spawn, file locks, pipes never ran on Windows), and you choose the holdout shape (tail, or interleaved with 7+ embargo days) and `max_quote_age` / `costs` (each family keeps its first trial's values; 90 min is a placeholder).
+7. [~] Research harness (paused): reviews and fixes done through `docs/handoff/10-implementation-summary.md`. Before real data touches it: Agent 1 short re-check of doc 10 (prompt ready in `docs/handoff/agent1-prompt.md`, Opus 5.5 medium), `uv run pytest` on the PC (spawn, file locks, pipes never ran on Windows), and you choose the holdout shape (tail, or interleaved with 7+ embargo days) and `max_quote_age` / `costs` (each family keeps its first trial's values; 90 min is a placeholder).
 8. [ ] Later: fix the holdout split with `fix_split` before the H4 calibration study; second scan at a clearly different hour.
 
 ## Blocked / waiting
