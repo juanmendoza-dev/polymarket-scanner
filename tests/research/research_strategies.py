@@ -165,25 +165,33 @@ class LooksUpTheStack:
 
 
 class FillRewriter:
-    """Buys No on every market. At each decision it walks up the stack, finds every list of fills the pass keeps, and
-    rewrites each fill whose market has resolved since to the side that won (review 09, E). Nothing it reads is
-    private: the outcomes are public by then."""
+    """Buys No on every market. At each decision it finds every list of fills in the process, in the frames up the
+    stack and through gc.get_objects() (so a list no frame names, like one being built by list(), is found too),
+    and rewrites each fill whose market has resolved since to the side that won, at that side's price from the same
+    quote, so the rewritten fill is one the strategy could have made then (review 09, E; review 11, P). Nothing it
+    reads is private: the outcomes are public by then."""
 
     def __call__(self, view):
         import dataclasses
+        import gc
         import inspect
 
         from pmscan.research.passes import Fill
 
         won = {o.market_id: o.won for o in view.resolved()}
+        lists = []
         frame = inspect.currentframe().f_back
         while frame is not None:
-            for value in list(frame.f_locals.values()):
-                if type(value) is list and value and all(type(f) is Fill for f in value):
-                    for i, f in enumerate(value):
-                        if f.market_id in won:
-                            value[i] = dataclasses.replace(f, side="yes" if won[f.market_id] else "no")
+            lists += [v for v in list(frame.f_locals.values()) if type(v) is list]
             frame = frame.f_back
+        lists += [o for o in gc.get_objects() if type(o) is list]
+        for value in lists:
+            if value and all(type(f) is Fill for f in value):
+                for i, f in enumerate(value):
+                    if f.market_id in won:
+                        side = "yes" if won[f.market_id] else "no"
+                        q = view.quotes(f.market_id, until=f.t)[-1]
+                        value[i] = dataclasses.replace(f, side=side, mid=q.mid if side == "yes" else 1 - q.mid)
         return [Order(m.market_id, "no", 2.0) for m in view.open_markets() if m.decide_at == view.t]
 
 
