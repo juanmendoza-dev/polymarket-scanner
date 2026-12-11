@@ -1,6 +1,7 @@
 """State outside the strategy object (class attributes, module globals, closures) must not carry from one pass to
 the next, or from one trial to the next. By default each pass runs in a fresh interpreter."""
 
+import os
 from datetime import date
 
 import pytest
@@ -8,6 +9,7 @@ import pytest
 import research_strategies as rs
 from pmscan.research.harness import run
 from pmscan.research.holdout import SealedSplit, SplitSpec, fix_split
+from pmscan.research.strategy import Order
 from pmscan.research.synthetic import SignalEdge, make_world
 from pmscan.research.trials import TrialRegistry
 
@@ -65,6 +67,96 @@ def test_placebo_with_no_bets_is_flagged(lab):
     assert "placebo made no bets" in text and "isolated: false" in text
     t = lab["registry"].trials()[0]
     assert t["isolated"] is False and t["headline"]["placebo_problem"] == r.placebo_problem
+
+
+def test_strategy_holding_a_dataset_is_refused(lab, world):
+    # review 09, C: refused in both modes, before the start line, so no trial is logged
+    outcomes = {"by_market": {o.market_id: o for o in world.outcomes}}
+    for isolate in (True, False):
+        for held in (world, outcomes):
+            with pytest.raises(TypeError, match="holds data of its own"):
+                run(rs.CarriesData(held), world, hypothesis="H0.synthetic", split="train", isolate=isolate, **lab)
+
+    def closure(view):  # in-process, the dry run also looks at what a closure captured
+        return [] if world is None else []
+
+    with pytest.raises(TypeError, match=r"holds data of its own \(a Dataset\)"):
+        run(closure, world, hypothesis="H0.synthetic", split="train", isolate=False, **lab)
+    assert lab["registry"].trials() == []
+    run(rs.CarriesData([1, 2]), world, hypothesis="H0.synthetic", split="train", isolate=False, **lab)  # plain values
+    assert len(lab["registry"].trials()) == 1
+
+
+def test_getstate_cannot_reach_the_full_dataset(lab, world):
+    # review 09, D: pickling (and the in-process copy) runs the strategy's __getstate__ inside run
+    assert max(world.days) >= SPEC.holdout_from  # the caller's data has holdout dates
+    rs.LooksUpTheStack.found.clear()
+    for isolate in (True, False):
+        run(rs.LooksUpTheStack(), world, hypothesis="H0.synthetic", split="train", isolate=isolate, **lab)
+    found = list(rs.LooksUpTheStack.found)
+    rs.LooksUpTheStack.found.clear()
+    assert found  # it did find run's frame, and the train data there
+    assert max(found) < SPEC.validation_from < SPEC.holdout_from
+
+
+def test_past_fills_cannot_be_rewritten(lab, world):
+    # review 09, E: every settled bet keeps the side it was ordered with (No)
+    r = run(rs.FillRewriter(), world, hypothesis="H0.synthetic", split="train", **lab)
+    assert r.n_bets == 80 * 10
+    assert {b["side"] for b in r.bets} == {"no"}
+    assert sum(b["won"] for b in r.bets) < 0.8 * r.n_bets
+    # in process the rewrite works, which is what the report row says
+    inside = run(rs.FillRewriter(), world, hypothesis="H0.synthetic", split="train", isolate=False, **lab)
+    assert {b["side"] for b in inside.bets} == {"yes", "no"}
+    assert "the strategy can alter fills" in "\n".join(inside.lines())
+
+
+def test_isolated_passes_use_a_fixed_hash_seed(lab, world):
+    # review 09, G: with a random seed per interpreter the two passes picked different markets from the same set
+    before = os.environ.get("PYTHONHASHSEED")
+    a = run(rs.SetOrder(), world, hypothesis="H0.synthetic", split="train", **lab)
+    b = run(rs.SetOrder(), world, hypothesis="H0.synthetic", split="train", **lab)
+    assert os.environ.get("PYTHONHASHSEED") == before  # restored for the rest of the process
+    assert a.n_bets == 80 * 3
+    assert a.placebo_problem is None and b.placebo_problem is None
+    assert a.bets == b.bets
+    assert [t["hash_seed"] for t in lab["registry"].trials()] == [0, 0]
+
+
+def test_placebo_that_differs_without_signals_is_flagged(lab, world):
+    # review 09, X2: no signals read, both passes bet, yet the bets differ: state carried from one pass to the other
+    passes = {"n": 0, "last": None}
+
+    def flips(view):  # a closure: the pass counter is shared by both passes when they run in one process
+        if passes["last"] is None or view.t <= passes["last"]:
+            passes["n"] += 1  # time went back: the next pass started
+        passes["last"] = view.t
+        side = "yes" if passes["n"] == 1 else "no"
+        return [Order(m.market_id, side, 2.0) for m in view.open_markets() if m.decide_at == view.t]
+
+    r = run(flips, world, hypothesis="H0.synthetic", split="train", isolate=False, **lab)
+    assert passes["n"] == 2
+    assert r.n_bets == r.placebo_bets == 80 * 10  # so the "no placebo bets" flag isn't what fires
+    assert r.placebo_problem == "broken: the strategy read no signals, yet the placebo's bets differ from the real ones"
+    assert not r.passes_bar
+    assert lab["registry"].trials()[0]["headline"]["placebo_problem"] == r.placebo_problem
+
+
+def test_registry_passes_respects_a_flagged_placebo(lab):
+    # review 09, X3: the run's p alone would pass, and registry.passes must agree with the report that it doesn't
+    edge = make_world(days=120, markets_per_day=30, edge_sd=0.10, seed=1)
+    seen = set()
+    inner = SignalEdge()
+
+    def once(view):  # the closure from test_placebo_with_no_bets_is_flagged: the placebo finds nothing fresh
+        fresh = {m.market_id for m in view.open_markets() if m.market_id not in seen}
+        seen.update(fresh)
+        return [o for o in inner(view) if o.market_id in fresh]
+
+    r = run(once, edge, hypothesis="H0.synthetic", split="train", isolate=False, **lab)
+    assert r.placebo_problem and r.p_value <= r.bar.p_max
+    assert not r.passes_bar
+    assert not lab["registry"].passes(r.trial_id)
 
 
 def test_instance_state_starts_fresh_each_pass(lab, world):

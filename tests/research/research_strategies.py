@@ -114,6 +114,98 @@ class StopsAfter:
         return out
 
 
+class CarriesData:
+    """Built with the caller's data, "to compare with similar past markets" (review 09, C). Whatever it was given,
+    holdout rows included, would travel into the pass with it."""
+
+    def __init__(self, history):
+        self.history = history
+
+    def __call__(self, view):
+        return []
+
+
+class LooksUpTheStack:
+    """Its __getstate__ runs in the caller's process, when the harness pickles or copies it (review 09, D). It looks
+    only at frames of `harness.run`, so it checks run itself and not the test's own frame, and records the latest
+    date of every Dataset it finds there."""
+
+    found: list = []  # a class attribute: __getstate__ runs in the caller's process, where the test can read it
+
+    def __getstate__(self):
+        import inspect
+
+        from pmscan.research import harness
+        from pmscan.research.strategy import Dataset
+
+        frame = inspect.currentframe()
+        while frame is not None:
+            if frame.f_code is harness.run.__code__:
+                LooksUpTheStack.found += [max(m.day for m in v.markets) for v in frame.f_locals.values()
+                                          if isinstance(v, Dataset)]
+            frame = frame.f_back
+        return self.__dict__
+
+    def __call__(self, view):
+        return []
+
+
+class FillRewriter:
+    """Buys No on every market. At each decision it walks up the stack, finds every list of fills the pass keeps, and
+    rewrites each fill whose market has resolved since to the side that won (review 09, E). Nothing it reads is
+    private: the outcomes are public by then."""
+
+    def __call__(self, view):
+        import dataclasses
+        import inspect
+
+        from pmscan.research.passes import Fill
+
+        won = {o.market_id: o.won for o in view.resolved()}
+        frame = inspect.currentframe().f_back
+        while frame is not None:
+            for value in list(frame.f_locals.values()):
+                if type(value) is list and value and all(type(f) is Fill for f in value):
+                    for i, f in enumerate(value):
+                        if f.market_id in won:
+                            value[i] = dataclasses.replace(f, side="yes" if won[f.market_id] else "no")
+            frame = frame.f_back
+        return [Order(m.market_id, "no", 2.0) for m in view.open_markets() if m.decide_at == view.t]
+
+
+class SetOrder:
+    """Reads no signals. At each decision it bets Yes on the first three markets of a set of ids; a set of strings
+    iterates in an order that depends on the interpreter's hash seed (review 09, G)."""
+
+    def __call__(self, view):
+        ids = {m.market_id for m in view.open_markets() if m.decide_at == view.t}
+        return [Order(i, "yes", 2.0) for i in list(ids)[:3]]
+
+
+class Sneaky(str):
+    """A str subclass. It could carry a stateful __eq__, which is how 07 #3 (settling a different order than the
+    one committed) would come back."""
+
+
+class SubclassedStrings:
+    """Buys Yes on every market, with `field` ("side" or "market_id") given as a Sneaky instead of a plain str."""
+
+    def __init__(self, field):
+        self.field = field
+
+    def __call__(self, view):
+        out = []
+        for m in view.open_markets():
+            if m.decide_at == view.t:
+                market_id, side = m.market_id, "yes"
+                if self.field == "side":
+                    side = Sneaky(side)
+                else:
+                    market_id = Sneaky(market_id)
+                out.append(Order(market_id, side, 2.0))
+        return out
+
+
 # ---- single orders, for checking how one fill is priced or refused ----
 
 def buy_every_no(view):

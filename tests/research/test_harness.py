@@ -9,8 +9,8 @@ from datetime import date, datetime, timedelta, timezone
 
 import pytest
 
-from pmscan.research.harness import fingerprint, one_sided_p, run, shuffle_signals
-from pmscan.research.holdout import SealedSplit, SplitSpec, fix_split
+from pmscan.research.harness import DEFAULT_PATH, fingerprint, one_sided_p, p_value, run, shuffle_signals
+from pmscan.research.holdout import DEFAULT_SPLIT, EmbargoWarning, SealedSplit, SplitSpec, fix_split
 from pmscan.research.strategy import Costs, Dataset, LookaheadError, Market, Order, OrderError, Outcome, Quote
 from pmscan.research.synthetic import SignalEdge, buy_every_yes, make_world
 from pmscan.research.trials import RegistryError, TrialRegistry
@@ -20,6 +20,7 @@ from research_strategies import (
     ReturnsLookalikes,
     RewritesItsOrders,
     SizedOrders,
+    SubclassedStrings,
     buy_every_no,
     follow_the_late_signal,
     follow_the_price_move,
@@ -251,7 +252,8 @@ def sentinel_world() -> Dataset:
 
 @pytest.mark.parametrize("split", ["train", "validation"])
 def test_no_holdout_row_reaches_a_strategy(tmp_path, split):
-    fix_split(INTERLEAVED, tmp_path / "split.json")
+    with pytest.warns(EmbargoWarning):  # interleaved weeks with no embargo days
+        fix_split(INTERLEAVED, tmp_path / "split.json")
     sealed = SealedSplit(tmp_path / "split.json", tmp_path / "UNLOCK_HOLDOUT", tmp_path / "access.jsonl")
     world = sentinel_world()
     all_ids = [m.market_id for m in world.markets]
@@ -427,6 +429,52 @@ def test_null_rejection_rate_is_near_nominal():
     assert 0.02 <= rejections / 1000 <= 0.08
 
 
+def favourites(seed: int, price: float = 0.95, per_day: int = 2) -> Dataset:
+    """No edge: every market is priced at `price` and Yes wins with exactly that probability. 2026-04-06 is a Monday,
+    so the train dates (to 06-19) cover 11 ISO weeks."""
+    rng = random.Random(seed)
+    markets, quotes, outcomes = [], [], []
+    for d in range(84):
+        day = date(2026, 4, 6) + timedelta(days=d)
+        decide = datetime(day.year, day.month, day.day, tzinfo=timezone.utc) - timedelta(hours=6)
+        for k in range(per_day):
+            mkt = f"{day:%Y%m%d}-{k}"
+            markets.append(Market(mkt, day, decide))
+            quotes.append(Quote(decide - timedelta(hours=1), mkt, price))
+            outcomes.append(Outcome(mkt, decide + timedelta(days=1), rng.random() < price))
+    return Dataset(markets, quotes, [], outcomes)
+
+
+def test_null_holds_for_skewed_prices(lab):
+    """No edge and no costs: each $1 bet wins with probability equal to its price, 12 ISO weeks of 10 bets. Buying a
+    favourite (0.95) wins 5c most of the time and loses $1 now and then; the t on week totals alone passed
+    p <= 0.005 about three times as often as it should there (review 09, A)."""
+    days = [date(2026, 4, 6) + timedelta(days=d) for d in range(12 * 7)]  # a Monday: exactly 12 ISO weeks
+    seeds = 2000
+    for price in (0.05, 0.5, 0.95):
+        rejected = {0.05: 0, 0.005: 0}
+        for seed in range(seeds):
+            rng = random.Random(seed)
+            bets = []
+            for week in range(12):
+                for k in range(10):
+                    won = rng.random() < price
+                    bets.append({"target": days[7 * week + k % 7], "won": won, "cost": price, "size": 1.0,
+                                 "profit": won / price - 1.0})
+            p = p_value(bets)
+            for alpha in rejected:
+                rejected[alpha] += p <= alpha
+        for alpha, n in rejected.items():
+            limit = 1.5 * alpha + 2 * math.sqrt(alpha * (1 - alpha) / seeds)
+            assert n / seeds <= limit, (price, alpha, n / seeds, limit)
+    # and run judges by it: on this sample the simulation's p is the larger one
+    r = run(buy_every_yes, favourites(seed=1), hypothesis="H0.synthetic", split="train", costs=Costs(0.0, 0.0),
+            isolate=False, **lab)
+    assert r.n_weeks >= 8
+    assert r.p_value == p_value(r.bets) == max(r.p_week_t, r.p_simulated)
+    assert r.p_value > one_sided_p(r.bets)
+
+
 def test_alpha_is_recorded(lab, edge_world):
     with pytest.raises(TypeError):
         run(SignalEdge(), edge_world, hypothesis="H0.synthetic", split="train", alpha=0.99, **lab)
@@ -495,6 +543,52 @@ def test_split_change_is_refused_by_run(tmp_path, edge_world):
     run(buy_every_yes, edge_world, hypothesis="H7.fresh", split="train", sealed=moved, registry=reg)  # its own family
     run(buy_every_yes, edge_world, hypothesis="H0.synthetic", split="train", sealed=first, registry=reg)
     assert reg.counts() == {"H0": 2, "H7": 1}
+
+
+def report_text(r) -> str:
+    return "\n".join(r.lines())
+
+
+def test_quote_age_is_fixed_per_family(lab):
+    # Review 09, B: widening max_quote_age after a run with many stale orders lets moved prices fill again.
+    reg, world, wide = lab["registry"], one_market(DECIDE - timedelta(hours=1)), timedelta(days=2)
+    first = run(buy_every_yes, world, hypothesis="H0.synthetic", split="train", isolate=False, **lab)
+    assert "settings fixed for this family" not in report_text(first)
+    with pytest.raises(RegistryError, match="max_quote_age"):
+        run(buy_every_yes, world, hypothesis="H0.wider", split="train", max_quote_age=wide, isolate=False, **lab)
+    assert reg.count("H0") == 1  # refused before it started
+    other = run(buy_every_yes, world, hypothesis="H7.wide", split="train", max_quote_age=wide, isolate=False, **lab)
+    assert "| settings fixed for this family | max_quote_age 2,880 min (default 90) |" in report_text(other)
+    run(buy_every_yes, world, hypothesis="H7.again", split="train", max_quote_age=wide, isolate=False, **lab)
+    # an earlier trial without the field (a hand-appended one) isn't compared
+    reg.append(hypothesis="H8", strategy="s", params={}, split="train", fingerprint="x",
+               costs={"added": 0.02, "fee_rate": 0.01}, n_bets=0, headline={})
+    run(buy_every_yes, world, hypothesis="H8.a", split="train", max_quote_age=wide, isolate=False, **lab)
+    assert reg.counts() == {"H0": 1, "H7": 2, "H8": 2}
+    assert [t["max_quote_age"] for t in reg.trials() if t["family"] == "H7"] == [2 * 86400.0] * 2
+
+
+def test_costs_are_fixed_per_family(lab):
+    reg, world = lab["registry"], one_market(DECIDE - timedelta(hours=1))
+    run(buy_every_yes, world, hypothesis="H0.synthetic", split="train", isolate=False, **lab)
+    with pytest.raises(RegistryError, match="costs"):
+        run(buy_every_yes, world, hypothesis="H0.cheaper", split="train", costs=Costs(0.01, 0.01), isolate=False,
+            **lab)
+    with pytest.raises(RegistryError, match="costs"):
+        run(buy_every_yes, world, hypothesis="H0.dearer", split="train", costs=Costs(0.02, 0.02), isolate=False,
+            **lab)
+    assert reg.count("H0") == 1
+    other = run(buy_every_yes, world, hypothesis="H7.dear", split="train", costs=Costs(0.03, 0.01), isolate=False,
+                **lab)
+    assert "| settings fixed for this family | costs 3c added, fee rate 0.01 (default 2c, 0.01) |" in report_text(other)
+    run(buy_every_yes, world, hypothesis="H7.dear", split="train", costs=Costs(0.03, 0.01), isolate=False, **lab)
+    # hand-appended trials are held to it too
+    reg.append(hypothesis="H9", strategy="s", params={}, split="train", fingerprint="x",
+               costs={"added": 0.02, "fee_rate": 0.01}, n_bets=0, headline={})
+    with pytest.raises(RegistryError, match="costs"):
+        reg.append(hypothesis="H9.b", strategy="s", params={}, split="train", fingerprint="x",
+                   costs={"added": 0.0, "fee_rate": 0.0}, n_bets=0, headline={})
+    assert reg.counts() == {"H0": 1, "H7": 2, "H9": 1}
 
 
 # ---- pinning what review 07's surviving mutations changed ----
@@ -584,3 +678,27 @@ def test_trial_records_what_it_needs(lab, edge_world, tmp_path):
     assert signal_edge["source_sha"] == hashlib.sha256(inspect.getsource(SignalEdge).encode("utf-8")).hexdigest()
     assert partial["source_sha"] is None  # no source Python can find
     assert "not the repo's data/research" in "\n".join(r.lines())  # these tests use their own paths
+
+
+# ---- pinning what review 09's surviving mutations changed ----
+
+def test_str_subclasses_are_refused(lab):
+    # review 09, X11 and X22: a str subclass could compare equal now and differently later
+    world = one_market(DECIDE - timedelta(hours=1))
+    with pytest.raises(OrderError, match="side must be one of"):
+        run(SubclassedStrings("side"), world, hypothesis="H0.synthetic", split="train", isolate=False, **lab)
+    with pytest.raises(OrderError, match="isn't open for betting"):
+        run(SubclassedStrings("market_id"), world, hypothesis="H0.synthetic", split="train", isolate=False, **lab)
+    assert [t["status"] for t in lab["registry"].trials()] == ["raised: OrderError"] * 2
+
+
+def test_report_flags_a_non_default_split(lab):
+    # review 09, X23: the row must look at the split's path as well as the log's. Nothing here writes to data/.
+    r = run(buy_every_yes, one_market(DECIDE - timedelta(hours=1)), hypothesis="H0.synthetic", split="train",
+            isolate=False, **lab)
+    row = "this trial isn't in its count"
+    log, split = str(DEFAULT_PATH.resolve()), str(DEFAULT_SPLIT.resolve())
+    assert row in report_text(r)  # both paths are the test's own
+    assert row in report_text(replace(r, log_path=log))  # the repo's log, another split
+    assert row in report_text(replace(r, split_path=split))  # the repo's split, another log
+    assert row not in report_text(replace(r, log_path=log, split_path=split))

@@ -35,6 +35,10 @@ class HoldoutReuseWarning(UserWarning):
     pass
 
 
+class EmbargoWarning(UserWarning):
+    """A split with holdout weeks between search weeks and no embargo days around them."""
+
+
 @dataclass(frozen=True)
 class SplitSpec:
     """Which target dates go where. A date is holdout if it's on or after holdout_from, or falls in every Nth
@@ -94,7 +98,13 @@ def spec_sha(spec: SplitSpec) -> str:
 
 def fix_split(spec: SplitSpec, path: Path = DEFAULT_SPLIT) -> None:
     """Write the split once. Writing the same split again is fine; a different one raises, because moving the
-    holdout after searching lets searched dates into it."""
+    holdout after searching lets searched dates into it. Warns when holdout weeks sit between search weeks with
+    embargo_days 0: the days next to a holdout week share its weather, and a decision a few days before its target
+    date trades during the holdout week."""
+    if spec.holdout_every_nth_week is not None and spec.embargo_days == 0:
+        warnings.warn("holdout weeks are interleaved with search weeks and embargo_days is 0, so neighbouring days "
+                      "can leak into the search; set embargo_days to at least the longest decision lead (7 for H4)",
+                      EmbargoWarning, stacklevel=2)
     path = Path(path)
     if path.exists():
         if _from_json(json.loads(path.read_text(encoding="utf-8"))) != spec:

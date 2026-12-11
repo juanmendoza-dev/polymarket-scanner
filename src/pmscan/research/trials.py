@@ -19,6 +19,7 @@ staying behind is harmless.
 
 import hashlib
 import json
+import numbers
 import os
 import re
 import subprocess
@@ -35,7 +36,8 @@ from scipy.stats import norm
 RESEARCH_DIR = Path(__file__).resolve().parents[3] / "data" / "research"
 DEFAULT_PATH = RESEARCH_DIR / "trials.jsonl"
 ALPHA = 0.05  # the family-wise error rate every bar is set at; fixed, so it can't be loosened per run
-HYPOTHESIS_ID = re.compile(r"H[0-9]+(\.[a-z0-9_-]+)*")  # H4, H4.longshot, H4.longshot.v2
+# H4, H4.longshot, H4.longshot.v2; no leading zeros, so H04 and H004 aren't families of their own (H0 is fine)
+HYPOTHESIS_ID = re.compile(r"H(0|[1-9][0-9]*)(\.[a-z0-9_-]+)*")
 SPLITS = ("train", "validation")  # never "holdout": the holdout isn't searched on
 DONE = "done"
 LOCK_TIMEOUT = 30.0  # seconds to wait for another writer before giving up
@@ -48,7 +50,8 @@ class RegistryError(Exception):
 
 def family_of(hypothesis: str) -> str:
     """Hypothesis family: the id up to the first dot ("H4.longshot" -> "H4"). Trials count per family, so ids have
-    one spelling: "H", digits, then dot-separated parts in lowercase ASCII letters, digits, "_" or "-"."""
+    one spelling: "H", a number without leading zeros, then dot-separated parts in lowercase ASCII letters, digits,
+    "_" or "-"."""
     if type(hypothesis) is not str or not HYPOTHESIS_ID.fullmatch(hypothesis):
         raise ValueError(f"hypothesis ids look like H4 or H4.longshot (H, digits, then lowercase dot-separated "
                          f"parts), got {hypothesis!r}")
@@ -155,7 +158,8 @@ class TrialRegistry:
         with self._chain.locked():
             lines = self._chain.checked()
             trials = _merge(lines)
-            _check_split(trials, family, extra.get("split_sha"))
+            _check_pinned(trials, family, {"split_sha": extra.get("split_sha"),
+                                           "max_quote_age": extra.get("max_quote_age"), "costs": costs})
             commit, dirty = git_state(Path(__file__).resolve().parent)  # the repo of the code that ran
             rec = {
                 "record": record,
@@ -261,11 +265,21 @@ else:
         fcntl.flock(f.fileno(), fcntl.LOCK_UN)
 
 
-def _check_split(trials: list[dict], family: str, split_sha: str | None) -> None:
+PINNED = ("split_sha", "max_quote_age", "costs")  # fixed for a family by its first trial that records them
+
+
+def _check_pinned(trials: list[dict], family: str, values: dict) -> None:
+    """A family's split, quote age limit and costs can't change after it has searched: widening the quote age
+    lets stale (already moved) prices fill, and a family whose trials ran on different terms can't be compared.
+    An earlier trial without the field (an older log) isn't compared."""
     for t in trials:
-        if t["family"] == family and t.get("split_sha") not in (None, split_sha):
-            raise RegistryError(f"{family} was run with split {t['split_sha'][:12]} ({t['trial_id']}), this run uses "
-                                f"{str(split_sha)[:12]}: a family's split can't change after it has searched")
+        if t["family"] != family:
+            continue
+        for key in PINNED:
+            if t.get(key) not in (None, values.get(key)):
+                raise RegistryError(f"{family} was run with {key} {str(t[key])[:40]} ({t['trial_id']}), this run uses "
+                                    f"{str(values.get(key))[:40]}: a family's {key} can't change after it has "
+                                    "searched")
 
 
 def _now() -> str:
@@ -321,10 +335,10 @@ def benjamini_hochberg(pvalues: list[float], q: float = 0.05) -> list[bool]:
     m: every pre-registered cell is a test, whether or not it produced a number."""
     m = len(pvalues)
     valid = [_is_p(p) for p in pvalues]
-    order = sorted(range(m), key=lambda i: (not valid[i], pvalues[i] if valid[i] else 0.0, i))
+    order = sorted(range(m), key=lambda i: (not valid[i], float(pvalues[i]) if valid[i] else 0.0, i))
     k = 0
     for rank, i in enumerate(order, start=1):
-        if valid[i] and pvalues[i] <= rank / m * q:
+        if valid[i] and float(pvalues[i]) <= rank / m * q:
             k = rank
     passed = [False] * m
     for i in order[:k]:
@@ -333,4 +347,5 @@ def benjamini_hochberg(pvalues: list[float], q: float = 0.05) -> list[bool]:
 
 
 def _is_p(p) -> bool:
-    return isinstance(p, (int, float)) and not isinstance(p, bool) and 0.0 <= p <= 1.0  # False for NaN
+    """A number from 0 to 1, including numpy floats (as numbers.Real). NaN, bools and anything else are not."""
+    return isinstance(p, numbers.Real) and not isinstance(p, bool) and 0.0 <= float(p) <= 1.0  # False for NaN
