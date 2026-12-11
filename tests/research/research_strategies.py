@@ -164,6 +164,41 @@ class LooksUpTheStack:
         return []
 
 
+class NamedFromTheStack:
+    """Its `name` and `params` are properties, so they run inside harness.run when it reads them (review 11, Q). Each
+    looks only at frames of `harness.run` and records which property looked and the latest date of every Dataset
+    there."""
+
+    found: list = []  # a class attribute: the properties run in the caller's process, where the test can read it
+
+    @staticmethod
+    def _look(which: str) -> None:
+        import inspect
+
+        from pmscan.research import harness
+        from pmscan.research.strategy import Dataset
+
+        frame = inspect.currentframe()
+        while frame is not None:
+            if frame.f_code is harness.run.__code__:
+                NamedFromTheStack.found += [(which, max(m.day for m in v.markets)) for v in frame.f_locals.values()
+                                            if isinstance(v, Dataset)]
+            frame = frame.f_back
+
+    @property
+    def name(self):
+        self._look("name")
+        return "named_from_the_stack"
+
+    @property
+    def params(self):
+        self._look("params")
+        return {}
+
+    def __call__(self, view):
+        return []
+
+
 class FillRewriter:
     """Buys No on every market. At each decision it finds every list of fills in the process, in the frames up the
     stack and through gc.get_objects() (so a list no frame names, like one being built by list(), is found too),

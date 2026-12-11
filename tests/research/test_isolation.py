@@ -122,6 +122,19 @@ def test_getstate_cannot_reach_the_full_dataset(lab, world):
     assert max(found) < SPEC.validation_from < SPEC.holdout_from
 
 
+def test_strategy_attributes_cannot_reach_the_full_dataset(lab, world):
+    # Review 11, Q (N11): `name` and `params` can be properties, and run reads them, so they run in run's frame
+    assert max(world.days) >= SPEC.holdout_from  # the caller's data has holdout dates
+    rs.NamedFromTheStack.found.clear()
+    for isolate in (True, False):
+        r = run(rs.NamedFromTheStack(), world, hypothesis="H0.synthetic", split="train", isolate=isolate, **lab)
+        assert r.strategy == "named_from_the_stack"
+    found = list(rs.NamedFromTheStack.found)
+    rs.NamedFromTheStack.found.clear()
+    assert {which for which, _ in found} == {"name", "params"}  # both looked, and found run's frame
+    assert max(day for _, day in found) < SPEC.validation_from < SPEC.holdout_from
+
+
 def test_past_fills_cannot_be_rewritten(lab, world):
     # review 09, E: every settled bet keeps the side it was ordered with (No)
     r = run(rs.FillRewriter(), world, hypothesis="H0.synthetic", split="train", **lab)
