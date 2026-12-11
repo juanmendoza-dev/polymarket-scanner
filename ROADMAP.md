@@ -19,12 +19,12 @@ Legend: `[x]` done, `[~]` in progress, `[ ]` not started, `[?]` unknown (needs c
 
 ## Next actions (in order)
 
-1. [ ] Read the three datacheck flags under Phase 3 (resolution sources, flagged station events, unpriced days).
-2. [ ] Decide U2, U3, U6, U7 (see Phase 3).
-3. [ ] Tag `harness-v1`, run `pmscan backtest` once.
-4. [ ] Approve or change the proposed kill criteria for H2-H6 in `docs/hypotheses.md`.
-5. [ ] Clean up: delete remote branches `research-harness-work` and `automation-track-work` (merged / empty); on the PC run `gwt drop research-harness`.
-6. [ ] Phase 0 first (was item 7): check for a Polymarket US read-only API and scan both venues to compare competitiveness. Doesn't touch the backtest, so it doesn't break blindness. Gives the tradeable city list for U7.
+1. [ ] Phase 0: check for a Polymarket US read-only API and scan both venues to compare competitiveness. Doesn't touch the backtest, so it doesn't break blindness. Gives the tradeable city list for U7.
+2. [ ] Read the three datacheck flags under Phase 3 (resolution sources, flagged station events, unpriced days).
+3. [ ] Decide U2, U3, U6, U7 (see Phase 3).
+4. [ ] Tag `harness-v1`, run `pmscan backtest` once.
+5. [ ] Approve or change the proposed kill criteria for H2-H6 in `docs/hypotheses.md`.
+6. [ ] Clean up: delete remote branches `research-harness-work` and `automation-track-work` (merged / empty); on the PC run `gwt drop research-harness`.
 7. [~] Research harness (paused): reviews and fixes done through `docs/handoff/10-implementation-summary.md`. Before real data touches it: Agent 1 short re-check of doc 10 (`docs/handoff/agent1-prompt.md` is the old prompt, update it first), `uv run pytest` on the PC (spawn, file locks, pipes never ran on Windows), and you choose the holdout shape (tail, or interleaved with 7+ embargo days) and `max_quote_age` / `costs` (each family keeps its first trial's values; 90 min is a placeholder).
 8. [ ] Later: fix the holdout split with `fix_split` before the H4 calibration study; second scan at a clearly different hour.
 
