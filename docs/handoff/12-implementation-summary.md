@@ -92,7 +92,7 @@ Test `test_simulated_p_hand_values` (0.07s). It writes the week t out again by h
   - `week_rho(…, 0.034)` at 95c reproduces a binary correlation of 0.034 through `multivariate_normal.cdf`.
 - The test uses the literals 50 and 20,000, not `SIM_HITS`/`SIM_DRAWS`, so N4 can't move the expectation with it.
 
-### L. The parent checks what a pass sends (important), `bcc8b43`
+### L. The parent checks what a pass sends (important), `bcc8b43` and `68995cb`
 
 - **Bytes only.** The child sends `pickle.dumps(message)` with `send_bytes`, and the parent reads with `recv_bytes`.
   - The parent unpickles with `_FromPass`, whose `find_class` allows exactly `pmscan.research.passes.Fill`, `datetime.datetime`, `datetime.timedelta`, `datetime.timezone`, and 33 named built-in exception classes (`_BUILTIN_ERRORS`). There is no general `builtins`.
@@ -106,6 +106,11 @@ Test `test_simulated_p_hand_values` (0.07s). It writes the week t out again by h
   - Too many steps, or "done" before the last decision, also raises.
   - A mismatch raises `ChildProcessError`, and the trial counts as raised.
 - **Still self-reported**: `reads` and `stale` (type-checked as ints ≥ 0). The docs say so, including that a forged `reads > 0` dodges the X2 flag. A pass that reads `view._data` in its own process can still order the winning side at the right time and price; that's deliberate cheating the parent can't see, and it's documented.
+- **A regression this introduced, and its fix (`68995cb`).** The restricted reader and the float/datetime checks refused honest data in other types.
+  - Probe: `buy_every_yes`, isolated, on worlds with `np.float64` mids, or with `ZoneInfo("UTC")` and `ZoneInfo("America/New_York")` times. On `5ad1288` all three run (240 bets). Before `68995cb`, all three raised `ChildProcessError` (numpy scalar, or `builtins.getattr` from `ZoneInfo`'s pickle) *after* the start line, which logged a raised trial and raised the family's bar.
+  - Fix: `fill()`, which the pass and the parent both call, now builds the `Fill` with `float(mid)` and the decision time as a plain `datetime` in `timezone.utc` (`_plain_utc`). The allowlist is unchanged, and the parent's comparison still holds because both sides compute the fill the same way.
+  - Pinned inside `test_forged_child_messages_are_refused` (no new function): numpy-mid and New York-time worlds give exactly the same bets as the plain world, with `float` mids and UTC times. Reverting either half (FT1, FT2) turns it red.
+  - Still refused: a strategy's own exception holding numpy values or `ZoneInfo` objects arrives as `ChildProcessError`, with its summary and traceback.
 - **Minor hardening.** A dead pipe raising `OSError` (`BrokenPipeError`, `ConnectionResetError`; 11's Windows item 4) is treated like `EOFError`.
 - **Probe on today's code.** `Backdater` wins 780 of 780 (p = 0.00005) and passes. `ParentForger` wins 800 of 800 and passes. The exception route runs `plant()` in the parent. After the fix, all three raise `ChildProcessError`, and `plant()` never runs in the parent.
 - **Test** `test_forged_child_messages_are_refused` (2.5s): 11's `Backdater` and `ParentForger` (both routes), plus `ForgesOneFill(what)`. Each forgery is caught by exactly one check, matched on that check's message, so dropping one check fails it (L4-L8 below):
@@ -168,7 +173,9 @@ Test `test_simulated_p_hand_values` (0.07s). It writes the week t out again by h
 
 The runner is 09's appendix, rebuilt in this session's scratchpad (11's own copy wasn't available to me), with two extensions: a mutation may make several edits, and edits may touch test files. It works on a fresh `git archive` of `src`, `tests` and `pyproject.toml` at `1f2d8bb`, the last code and docs commit. For each mutation it asserts that every pattern occurs exactly once and that the file changed, then runs `tests/research` with `-c <copy>/pyproject.toml --rootdir <copy> -p no:cacheprovider` and a pre-created `--basetemp`, 5 at a time.
 
-MX proves the copy is imported. L1-L9, RE and RC change code that runs in, or decides what reaches, the spawned child or the parent's reading of it, and they turn red, so the children use the copy too.
+**Copies.** The first run used `1f2d8bb`. M0-M3 were rerun on `3f0ef1d`'s `src` with the updated tests. M0, MX, L1-L9, FT1 and FT2 were rerun on a fresh archive at `68995cb`, after fix 5's regression fix, and every result matched the first run, with FT1 and FT2 caught as well. The table gives the latest result for each.
+
+MX proves the copy is imported. L1-L9, FT1, FT2, RE and RC change code that runs in, or decides what reaches, the spawned child or the parent's reading of it, and they turn red, so the children use the copy too.
 
 **Result: every fix, reverted, turns its own test red, and all seven of 11's survivors are now caught.** One mutation (M1) survived the first run. It showed a missing case, which `3f0ef1d` adds, and M0-M3 were rerun on a fresh copy with that test.
 
@@ -195,6 +202,8 @@ MX proves the copy is imported. L1-L9, RE and RC change code that runs in, or de
 | L7 | no check for steps past the last decision | 1 failed | same (`extra`) |
 | L8 | no check that "done" comes after the last decision | 1 failed | same (`short`) |
 | L9 | `OrderError` and `LookaheadError` not rebuilt by name | 4 failed | `test_only_order_instances_are_accepted`, `test_bad_sizes_are_refused`, `test_fill_costing_a_dollar_or_more_is_refused`, `test_fill_refuses_bad_side_and_missing_quote` |
+| FT1 | a fill keeps the data's mid type (no `float(mid)`) | 1 failed | `test_forged_child_messages_are_refused` (the numpy-mid world) |
+| FT2 | a fill keeps the data's time type (no `_plain_utc`) | 1 failed | same (the `ZoneInfo` world) |
 | M1 | the dry run stands in only for functions with a closure | survived the first run; **1 failed** on the rerun | `test_in_process_dry_run_sees_past_a_lambda` (the lambda-default case, `3f0ef1d`) |
 | M2 | an object pickle refuses ends the dry run (`raise`) | 1 failed | same |
 | M3 | a class defined in a function isn't looked into | 1 failed | same |
@@ -214,8 +223,8 @@ On the Mac, with nothing else running for the measured runs. "Before" for `tests
 
 | | before (`5ad1288`) | after |
 |---|---|---|
-| `uv run pytest` | 427 passed in 79.4s | 435 passed in 83.8s |
-| `tests/research` | 115 passed in 31.5s | 123 passed in 64.0s |
+| `uv run pytest` | 427 passed in 79.4s | 435 passed in 82.7s |
+| `tests/research` | 115 passed in 31.5s | 123 passed in 64.5s |
 
 The slowest tests after the change:
 
@@ -223,8 +232,8 @@ The slowest tests after the change:
 |---|---|---|
 | `test_null_holds_for_week_clustered_prices` | 18.8s | new; 6,000 null p-values plus 50 52-week edge samples. The prompt expected about 12s, which was the null part on today's code |
 | `test_null_holds_for_skewed_prices` | 7.7s | was 3.4s: with a bound above 0, independent nulls now use the shock's normal draws |
-| `test_past_fills_cannot_be_rewritten` | 3.9s | was about the same; it now walks `gc.get_objects()` at every decision |
-| `test_forged_child_messages_are_refused` | 2.2s | new |
+| `test_past_fills_cannot_be_rewritten` | 3.7s | was 0.54s; it now walks `gc.get_objects()` at every decision |
+| `test_forged_child_messages_are_refused` | 3.0s | new; 10 forgeries plus 3 honest runs |
 
 The other five new tests take under 1.5s each. A strong-edge run pays the full 20,000 simulated samples with normal draws: on the 52-week, 1,040-bet edge it is about 0.13s per `simulated_p`.
 
