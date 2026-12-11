@@ -1,15 +1,30 @@
 import functools
 import hashlib
 import inspect
+import itertools
 import math
 import random
+import statistics
 from collections import Counter
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta, timezone
 
+import numpy as np
 import pytest
+from scipy.stats import f as f_dist
+from scipy.stats import multivariate_normal, norm
 
-from pmscan.research.harness import DEFAULT_PATH, fingerprint, one_sided_p, p_value, run, shuffle_signals
+from pmscan.research.harness import (
+    DEFAULT_PATH,
+    fingerprint,
+    one_sided_p,
+    p_value,
+    run,
+    shuffle_signals,
+    simulated_p,
+    week_icc,
+    week_rho,
+)
 from pmscan.research.holdout import DEFAULT_SPLIT, EmbargoWarning, SealedSplit, SplitSpec, fix_split
 from pmscan.research.strategy import Costs, Dataset, LookaheadError, Market, Order, OrderError, Outcome, Quote
 from pmscan.research.synthetic import SignalEdge, buy_every_yes, make_world
@@ -415,6 +430,86 @@ def test_one_sided_p_hand_value():
     assert math.isnan(one_sided_p(same))
     assert math.isnan(one_sided_p(bets[:2]))
     assert math.isnan(one_sided_p([]))
+
+
+def week_t_by_hand(bets: list[dict], wins) -> float:
+    """The week-total t of one_sided_p written out again, for one set of outcomes: a win pays size / cost - size and
+    a loss -size. A sample with no spread between weeks gives mean / 0: +inf if it made money, -inf if it lost, NaN
+    if neither."""
+    weeks: dict = {}
+    for b, w in zip(bets, wins):
+        cell = weeks.setdefault(b["target"].isocalendar()[:2], [0.0, 0])
+        cell[0] += (b["size"] / b["cost"] if w else 0.0) - b["size"]
+        cell[1] += 1
+    g, n = len(weeks), sum(c for _, c in weeks.values())
+    mean = sum(t for t, _ in weeks.values()) / n
+    se = math.sqrt(g / (g - 1) * sum((t - mean * c) ** 2 for t, c in weeks.values())) / n
+    if se > 0:
+        return mean / se
+    return math.copysign(math.inf, mean) if mean else math.nan
+
+
+def reaches(t: float, observed: float) -> bool:
+    """A sample reaches the observed t if it is at least as large (within rounding) or NaN: both count against the
+    strategy."""
+    return math.isnan(t) or t >= observed - 1e-9 * max(1.0, abs(observed))
+
+
+def exact_simulated_p(bets: list[dict]) -> float:
+    """What simulated_p estimates, over every one of the 2^n outcomes: each bet wins with probability its cost."""
+    observed = week_t_by_hand(bets, [b["won"] for b in bets])
+    return sum(math.prod(b["cost"] if w else 1 - b["cost"] for b, w in zip(bets, wins))
+               for wins in itertools.product((True, False), repeat=len(bets))
+               if reaches(week_t_by_hand(bets, wins), observed))
+
+
+def test_simulated_p_hand_values():
+    # Review 11, O: nothing pinned the simulation's insides (a p of 0, ties, the stop)
+    def bet(week: int, cost: float, won: bool, size: float = 1.0) -> dict:
+        return {"target": date(2026, 4, 6) + timedelta(weeks=week, days=week % 3), "cost": cost, "won": won,
+                "size": size}
+
+    one_loss_in_weeks_2_and_3 = [bet(0, 0.5, True), bet(0, 0.5, True), bet(1, 0.5, True), bet(1, 0.5, False),
+                                 bet(2, 0.5, True), bet(2, 0.5, False)]
+    one_loss_in_nine = [bet(w, 0.9, not (w == 1 and k == 0)) for w in range(3) for k in range(3)]
+    mixed = [bet(0, 0.2, True), bet(0, 0.95, True), bet(1, 0.6, True), bet(1, 0.3, False), bet(1, 0.9, True, 2.0),
+             bet(2, 0.5, True), bet(2, 0.8, True), bet(3, 0.4, False), bet(3, 0.95, True), bet(3, 0.7, True)]
+    assert exact_simulated_p(one_loss_in_weeks_2_and_3) == pytest.approx(27 / 64, abs=1e-12)  # 0.4219, as in 11
+    assert exact_simulated_p(one_loss_in_nine) == pytest.approx(0.7748, abs=5e-5)  # as in 11
+    for bets in (one_loss_in_weeks_2_and_3, one_loss_in_nine, mixed):
+        ps = [simulated_p(bets, seed=s) for s in range(1, 51)]
+        assert abs(statistics.mean(ps) - exact_simulated_p(bets)) <= 3 * statistics.stdev(ps) / math.sqrt(50)
+
+    # The stop, by hand: seed 0's uniforms in order, one row per sample; the 50th sample to reach the observed t is
+    # the 124th drawn, so p = 50 / 124.
+    observed = week_t_by_hand(one_loss_in_weeks_2_and_3, [b["won"] for b in one_loss_in_weeks_2_and_3])
+    hits = 0
+    for drawn, row in enumerate(np.random.default_rng(0).random((400, 6)), start=1):
+        hits += reaches(week_t_by_hand(one_loss_in_weeks_2_and_3, [u < b["cost"] for u, b in
+                                                                   zip(row, one_loss_in_weeks_2_and_3)]), observed)
+        if hits == 50:
+            break
+    assert drawn == 124
+    assert simulated_p(one_loss_in_weeks_2_and_3, seed=0) == 50 / 124
+
+    # Ties count against the strategy. A cost above 1 always "wins" (and loses money), so every sample is the
+    # observed one, and p is 1.
+    assert simulated_p([bet(0, 1.25, True), bet(1, 1.25, True, 2.0)]) == 1.0
+    # A strong edge: no sample reaches it in 20,000, and p is 1 / 20,000, never 0
+    strong = [bet(w, 0.5, not (w % 2 == 0 and k == 0)) for w in range(10) for k in range(20)]
+    assert simulated_p(strong) == 1 / 20_000
+
+    # The week shock's two parts. The ICC by hand: residuals won - cost of (.5, .5), (.5, -.5), (-.5, -.5); between
+    # weeks MS 0.5, within 1/6, so F = 3 and with weeks of 2 the ICC is (3 - 1) / (3 + 1) = 0.5.
+    icc, bound = week_icc([bet(0, 0.5, True), bet(0, 0.5, True), bet(1, 0.5, True), bet(1, 0.5, False),
+                           bet(2, 0.5, False), bet(2, 0.5, False)])
+    high = 3 / f_dist.ppf(0.10, 2, 3)
+    assert (icc, bound) == (pytest.approx(0.5), pytest.approx((high - 1) / (high + 1)))
+    # rho: the latent correlation at which two 95c bets in a week have a binary correlation of 0.034
+    rho = week_rho([bet(w, 0.95, True) for w in range(2) for _ in range(3)], 0.034)
+    a = norm.ppf(0.95)
+    both = multivariate_normal.cdf([a, a], mean=[0, 0], cov=[[1, rho], [rho, 1]])
+    assert (both - 0.95 ** 2) / (0.95 * 0.05) == pytest.approx(0.034, abs=1e-5)
 
 
 def test_null_rejection_rate_is_near_nominal():
